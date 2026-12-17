@@ -57,6 +57,10 @@ Anonymous internet client; authenticated customer; malicious or careless tenant 
 | T39 | Disclosure | A backend that was taken over sends data to an attacker | No route out except to listed names; alert after three attempts | Proven for other servers; not for misuse of a listed one |
 | T40 | Elevation | A listed name is pointed at an internal address | Address checked after the lookup, then pinned | Proven |
 | T41 | Tampering | The backend forges the proxy's decision | Decision travels as metadata, outside the request | Proven |
+| T42 | Disclosure | Discovery opens forgotten endpoints to clients | Clients always get 404; only the scanner asks | Proven |
+| T43 | Elevation | A backend takes over the scanner | No database, Redis, Kafka or gateway access; token for its own work only | Network proven; it can still report wrong results |
+| T44 | Disclosure | The scanner is sent to an internal address | Address checked after the lookup, then pinned; our own hosts refused | Proven |
+| T45 | Denial | Invented paths fill the inventory | At most 500 per API; identifiers merged; odd paths ignored | Proven |
 
 ## Accepted limits
 

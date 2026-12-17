@@ -7,7 +7,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
-from app import bundle
+from app import bundle, inventory
 from app.api import (
     alerts,
     apis,
@@ -39,9 +39,10 @@ async def keep_partitions() -> None:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    task = asyncio.create_task(keep_partitions())
+    tasks = [asyncio.create_task(keep_partitions()), asyncio.create_task(inventory.run())]
     yield
-    task.cancel()
+    for task in tasks:
+        task.cancel()
     await dispose()
 
 
@@ -95,3 +96,4 @@ for module in (
     v1.include_router(module.router)
 app.include_router(v1)
 app.include_router(bundle.router)
+app.include_router(inventory.router)

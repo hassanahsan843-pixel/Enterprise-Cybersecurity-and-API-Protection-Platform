@@ -100,6 +100,7 @@ services:
       AEGIS_PLATFORM_URL: postgresql+asyncpg://aegis_platform:${AEGIS_PLATFORM_PASSWORD:?}@postgres/aegis
       AEGIS_KEY_PEPPER: ${AEGIS_KEY_PEPPER:?}
       AEGIS_GATEWAY_TOKEN: ${AEGIS_GATEWAY_TOKEN:?}
+      AEGIS_SCANNER_TOKEN: ${AEGIS_SCANNER_TOKEN:?run scripts/dev.py env}
       AEGIS_BUNDLE_SIGNING_KEY: ${AEGIS_BUNDLE_SIGNING_KEY:?run scripts/dev.py env}
       AEGIS_SESSION_KEY: ${AEGIS_SESSION_KEY:?run scripts/dev.py env}
       AEGIS_PUBLIC_URL: http://127.0.0.1:18000
@@ -108,7 +109,7 @@ services:
       AEGIS_OIDC_CLIENT_SECRET: ${AEGIS_OIDC_CLIENT_SECRET:?}
       AEGIS_BOOTSTRAP_ADMIN: platform-admin@aegis.test
       AEGIS_GATEWAY_ADMIN_URL: http://gateway:9002
-    networks: [core]
+    networks: [core, scan]
     ports: ["127.0.0.1:18000:8000"]
     read_only: true
     cap_drop: [ALL]
@@ -236,6 +237,24 @@ services:
       migrate: { condition: service_completed_successfully }
     restart: unless-stopped
 
+  # Talks to backends on behalf of the control plane. It cannot reach the
+  # database, Redis, Kafka or the gateways.
+  scanner:
+    build: { context: ./scanner, target: runtime }
+    image: aegis-scanner:local
+    environment:
+      AEGIS_CONTROL_URL: http://control-plane:8000
+      AEGIS_SCANNER_TOKEN: ${AEGIS_SCANNER_TOKEN:?}
+      AEGIS_UPSTREAM_NETWORKS: 10.213.0.0/24
+      AEGIS_RESERVED_HOSTS: envoy
+    networks: [scan, lab]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on: { control-plane: { condition: service_healthy }, envoy: { condition: service_started } }
+    restart: unless-stopped
+
   # Tells Envoy where backends are. It listens on a socket only, so being on the
   # backends' network exposes nothing.
   routes:
@@ -325,6 +344,12 @@ services:
     entrypoint: [python, -m, lab.attack_simulator.outsider]
     healthcheck: { disable: true }
 
+  scanner-tests:
+    build: { context: ./scanner, target: test }
+    image: aegis-scanner-tests:local
+    profiles: [run]
+    network_mode: none
+
   control-plane-tests:
     build: { context: ., dockerfile: control-plane/Dockerfile, target: test }
     image: aegis-control-plane-tests:local
@@ -336,6 +361,7 @@ services:
       TEST_INGEST_URL: postgresql+asyncpg://aegis_ingest:${AEGIS_INGEST_PASSWORD:?}@postgres/aegis_test
       AEGIS_KEY_PEPPER: test-pepper-test-pepper-test-pepper-0
       AEGIS_GATEWAY_TOKEN: test-token-test-token-test-token-0000
+      AEGIS_SCANNER_TOKEN: test-scanner-test-scanner-test-scanner
       AEGIS_BUNDLE_SIGNING_KEY: "0000000000000000000000000000000000000000000000000000000000000001"
       AEGIS_SESSION_KEY: test-session-test-session-test-session
       AEGIS_PUBLIC_URL: http://127.0.0.1:18000
@@ -359,6 +385,8 @@ networks:
   identity:
     internal: true
   events:
+    internal: true
+  scan:
     internal: true
   lab:
     internal: true # no route to the internet or the host

@@ -17,6 +17,8 @@ class Settings:
     # Signs policy bundles. Gateways hold only the public half.
     bundle_signing_key: str = _secret("AEGIS_BUNDLE_SIGNING_KEY")
     gateway_token: str = _secret("AEGIS_GATEWAY_TOKEN")
+    # The worker that talks to backends. It gets work and returns results, no more.
+    scanner_token: str = _secret("AEGIS_SCANNER_TOKEN")
     # Seals login cookies and stored refresh tokens.
     session_key: str = _secret("AEGIS_SESSION_KEY")
     public_url: str = os.environ["AEGIS_PUBLIC_URL"]

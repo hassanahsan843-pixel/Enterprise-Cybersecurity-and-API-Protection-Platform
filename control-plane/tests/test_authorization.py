@@ -12,7 +12,12 @@ from tests.conftest import as_role, backend, client, new_tenant
 PUBLIC = {"/healthz", "/readyz"}
 LOGIN = {("GET", "/api/v1/auth/login"), ("GET", "/api/v1/auth/callback")}
 # A gateway token and a signed logout token. Tested in their own files.
-OWN_CHECK = {"/internal/v1/bundle", "/api/v1/auth/backchannel-logout"}
+OWN_CHECK = {
+    "/internal/v1/scanner/paths",
+    "/internal/v1/scanner/results",
+    "/internal/v1/bundle",
+    "/api/v1/auth/backchannel-logout",
+}
 P = "/api/v1"
 EXPECTED = {
     ("GET", f"{P}/auth/me"): None,
@@ -32,6 +37,12 @@ EXPECTED = {
     ("DELETE", f"{P}/apis/{{api_id}}"): "apis:write",
     ("POST", f"{P}/apis/{{api_id}}/import-openapi"): "apis:write",
     ("GET", f"{P}/apis/{{api_id}}/endpoints"): "apis:read",
+    ("PUT", f"{P}/apis/{{api_id}}/discovery"): "apis:write",
+    ("GET", f"{P}/apis/{{api_id}}/drift"): "apis:read",
+    ("GET", f"{P}/apis/{{api_id}}/specifications"): "apis:read",
+    ("GET", f"{P}/apis/{{api_id}}/specifications/{{version}}/changes"): "apis:read",
+    ("GET", f"{P}/apis/{{api_id}}/sensitive-data"): "apis:read",
+    ("GET", f"{P}/apis/{{api_id}}/posture"): "apis:read",
     ("POST", f"{P}/credentials"): "credentials:write",
     ("GET", f"{P}/credentials"): "credentials:read",
     ("POST", f"{P}/credentials/{{credential_id}}/revoke"): "credentials:write",

@@ -1,16 +1,17 @@
 import hashlib
 import json
+from datetime import UTC, datetime, timedelta
 from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy import delete, func, insert, select, update
 
-from app import compatibility, openapi_import
+from app import compatibility, differences, inventory, openapi_import, posture
 from app.db import tenant_tx
-from app.models import ApiIn
+from app.models import ApiIn, DiscoveryIn
 from app.security import Operator, audit, require
-from app.tables import apis, endpoints, specifications, upstreams
+from app.tables import apis, endpoints, snapshots, specifications, upstreams
 
 router = APIRouter(prefix="/apis", tags=["apis"])
 Reader = Annotated[Operator, Depends(require("apis:read"))]
@@ -122,3 +123,69 @@ async def list_endpoints(api_id: UUID, op: Reader):
             .order_by(endpoints.c.path, endpoints.c.method)
         )
         return (await c.execute(q)).mappings().all()
+
+
+@router.put("/{api_id}/discovery")
+async def set_discovery(api_id: UUID, body: DiscoveryIn, op: Writer):
+    """Check unknown paths against the backend for some days. Clients still get 404."""
+    until = datetime.now(UTC) + timedelta(days=body.days) if body.days else None
+    async with tenant_tx(op.tenant_id) as c:
+        await fetch(c, api_id)
+        await c.execute(update(apis).where(apis.c.id == api_id).values(discovery_until=until))
+        await audit(c, op, "api.discovery", "api", api_id, days=body.days)
+    return {"discovery_until": until}
+
+
+@router.get("/{api_id}/drift")
+async def get_drift(api_id: UUID, op: Reader):
+    """Which documented endpoints are used, and which undocumented ones exist."""
+    async with tenant_tx(op.tenant_id) as c:
+        await fetch(c, api_id)
+        return await inventory.drift(c, api_id)
+
+
+@router.get("/{api_id}/sensitive-data")
+async def get_sensitive_data(api_id: UUID, op: Reader):
+    """Fields that probably hold sensitive data, judged by their names in the specification."""
+    async with tenant_tx(op.tenant_id) as c:
+        await fetch(c, api_id)
+        doc = await inventory.document(c, api_id)
+    return posture.sensitive_fields(doc) if doc else []
+
+
+@router.get("/{api_id}/posture")
+async def get_posture(api_id: UUID, op: Reader):
+    """The security score now, what lowers it, and the score of the last 90 days."""
+    async with tenant_tx(op.tenant_id) as c:
+        await fetch(c, api_id)
+        history = select(snapshots.c.day, snapshots.c.score).where(snapshots.c.api_id == api_id)
+        days = (await c.execute(history.order_by(snapshots.c.day.desc()).limit(90))).mappings().all()
+        return await inventory.assess(c, api_id) | {"history": days}
+
+
+@router.get("/{api_id}/specifications")
+async def list_specifications(api_id: UUID, op: Reader):
+    """Every imported version, newest first."""
+    s = specifications.c
+    async with tenant_tx(op.tenant_id) as c:
+        await fetch(c, api_id)
+        q = (
+            select(s.version, s.sha256, s.created_by, s.created_at)
+            .where(s.api_id == api_id)
+            .order_by(s.version.desc())
+        )
+        return (await c.execute(q)).mappings().all()
+
+
+@router.get("/{api_id}/specifications/{version}/changes")
+async def get_changes(api_id: UUID, version: int, op: Reader, since: int | None = None):
+    """Operations that differ from version `since`, by default the one before."""
+    before = version - 1 if since is None else since
+    s = specifications.c
+    async with tenant_tx(op.tenant_id) as c:
+        await fetch(c, api_id)
+        q = select(s.version, s.document).where(s.api_id == api_id, s.version.in_([before, version]))
+        docs = {v: doc for v, doc in await c.execute(q)}
+    if version not in docs or (before not in docs and before != 0):
+        raise HTTPException(404, "No such version")
+    return differences.between(docs.get(before), docs[version])
