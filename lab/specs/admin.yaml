@@ -1,0 +1,13 @@
+openapi: 3.0.3
+info: { title: Bank admin API, version: "1.0" }
+paths:
+  /api/v1/admin/users:
+    get:
+      x-aegis-class: critical
+      responses: { "200": { description: Customers } }
+  /api/v1/admin/accounts/{account_id}/freeze:
+    post:
+      x-aegis-class: critical
+      parameters:
+        - { name: account_id, in: path, required: true, schema: { type: string, pattern: "^acc-[0-9]{4}$" } }
+      responses: { "200": { description: Frozen } }

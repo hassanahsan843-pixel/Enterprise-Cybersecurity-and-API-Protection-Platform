@@ -1,0 +1,134 @@
+# The enforcement point. ADR 0001 explains the choices that look unusual.
+admin:
+  address: { socket_address: { address: 127.0.0.1, port_value: 9901 } }
+overload_manager:
+  resource_monitors:
+    - name: envoy.resource_monitors.global_downstream_max_connections
+      typed_config:
+        "@type": type.googleapis.com/envoy.extensions.resource_monitors.downstream_connections.v3.DownstreamConnectionsConfig
+        max_active_downstream_connections: 10000
+static_resources:
+  listeners:
+    - name: edge
+      address: { socket_address: { address: 0.0.0.0, port_value: 8080 } }
+      per_connection_buffer_limit_bytes: 131072
+      filter_chains:
+        - filters:
+            - name: envoy.filters.network.http_connection_manager
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                stat_prefix: edge
+                server_header_transformation: PASS_THROUGH
+                # No trusted proxy stands in front, so the peer is the client.
+                use_remote_address: true
+                xff_num_trusted_hops: 0
+                internal_address_config: { unix_sockets: false }
+                normalize_path: true
+                merge_slashes: false # a double slash is refused by the gateway
+                path_with_escaped_slashes_action: REJECT_REQUEST
+                common_http_protocol_options:
+                  headers_with_underscores_action: REJECT_REQUEST
+                  idle_timeout: 60s
+                  max_headers_count: 60
+                max_request_headers_kb: 32
+                request_headers_timeout: 5s
+                request_timeout: 10s # backstop against held connections
+                stream_idle_timeout: 30s
+                http2_protocol_options: { max_concurrent_streams: 100 }
+                access_log:
+                  - name: envoy.access_loggers.http_grpc
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.access_loggers.grpc.v3.HttpGrpcAccessLogConfig
+                      additional_request_headers_to_log: [x-aegis-decision]
+                      common_config:
+                        log_name: edge
+                        transport_api_version: V3
+                        buffer_flush_interval: 0.5s
+                        grpc_service: { envoy_grpc: { cluster_name: gateway } }
+                route_config:
+                  virtual_hosts:
+                    - name: all
+                      domains: ["*"]
+                      routes:
+                        # The gateway names the backend. No decision, no route.
+                        - match: { prefix: "/" }
+                          route: { cluster_header: x-aegis-upstream, timeout: 15s }
+                          request_headers_to_remove: [x-aegis-upstream]
+                http_filters:
+                  - name: envoy.filters.http.header_mutation
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.header_mutation.v3.HeaderMutation
+                      mutations:
+                        request_mutations:
+                          # Clients may not speak for the gateway.
+                          - remove: x-aegis-upstream
+                          - remove: x-aegis-decision
+                  - name: envoy.filters.http.ext_proc
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor
+                      grpc_service: { envoy_grpc: { cluster_name: gateway } }
+                      failure_mode_allow: false
+                      message_timeout: 1s
+                      allow_mode_override: true
+                      request_attributes: [source.address]
+                      processing_mode: { request_header_mode: SEND, response_header_mode: SEND }
+                  - name: envoy.filters.http.router
+                    typed_config: { "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router }
+  clusters:
+    - name: gateway
+      type: STRICT_DNS
+      connect_timeout: 0.5s
+      dns_refresh_rate: 1s
+      lb_policy: LEAST_REQUEST
+      typed_extension_protocol_options:
+        envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
+          "@type": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
+          explicit_http_config: { http2_protocol_options: {} }
+      outlier_detection: { consecutive_gateway_failure: 3, interval: 1s, base_ejection_time: 5s, max_ejection_percent: 50 }
+      load_assignment:
+        cluster_name: gateway
+        endpoints: [{ lb_endpoints: [{ endpoint: { address: { socket_address: { address: gateway, port_value: 9000 } } } }] }]
+    - name: bank-a-customer
+      type: STRICT_DNS
+      connect_timeout: 1s
+      typed_extension_protocol_options: # drop idle connections before the backend does (5s)
+        envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
+          "@type": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
+          common_http_protocol_options: { idle_timeout: 3s }
+          explicit_http_config: { http_protocol_options: {} }
+      load_assignment:
+        cluster_name: bank-a-customer
+        endpoints: [{ lb_endpoints: [{ endpoint: { address: { socket_address: { address: bank-a-customer, port_value: 8000 } } } }] }]
+    - name: bank-a-admin
+      type: STRICT_DNS
+      connect_timeout: 1s
+      typed_extension_protocol_options: # drop idle connections before the backend does (5s)
+        envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
+          "@type": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
+          common_http_protocol_options: { idle_timeout: 3s }
+          explicit_http_config: { http_protocol_options: {} }
+      load_assignment:
+        cluster_name: bank-a-admin
+        endpoints: [{ lb_endpoints: [{ endpoint: { address: { socket_address: { address: bank-a-admin, port_value: 8000 } } } }] }]
+    - name: bank-b-customer
+      type: STRICT_DNS
+      connect_timeout: 1s
+      typed_extension_protocol_options: # drop idle connections before the backend does (5s)
+        envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
+          "@type": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
+          common_http_protocol_options: { idle_timeout: 3s }
+          explicit_http_config: { http_protocol_options: {} }
+      load_assignment:
+        cluster_name: bank-b-customer
+        endpoints: [{ lb_endpoints: [{ endpoint: { address: { socket_address: { address: bank-b-customer, port_value: 8000 } } } }] }]
+    - name: bank-b-admin
+      type: STRICT_DNS
+      connect_timeout: 1s
+      typed_extension_protocol_options: # drop idle connections before the backend does (5s)
+        envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
+          "@type": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
+          common_http_protocol_options: { idle_timeout: 3s }
+          explicit_http_config: { http_protocol_options: {} }
+      load_assignment:
+        cluster_name: bank-b-admin
+        endpoints: [{ lb_endpoints: [{ endpoint: { address: { socket_address: { address: bank-b-admin, port_value: 8000 } } } }] }]

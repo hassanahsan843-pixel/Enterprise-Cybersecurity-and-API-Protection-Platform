@@ -6,7 +6,7 @@ This is a project under development. It has had no independent security review a
 
 ## Intentionally vulnerable code
 
-Code under `lab/vulnerable-apis/`, once added, is insecure on purpose. It exists to test the platform. It binds to localhost, uses synthetic data only, and must never be deployed. Weaknesses there are not vulnerabilities to report.
+Code under `lab/vulnerable_apis/` is insecure on purpose. It exists to test the platform. It binds to localhost, uses synthetic data only, and must never be deployed. Weaknesses there are not vulnerabilities to report.
 
 ## Reporting a vulnerability
 

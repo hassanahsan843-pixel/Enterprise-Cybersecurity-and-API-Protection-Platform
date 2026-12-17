@@ -11,7 +11,10 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
+from secrets import token_hex
 
 ROOT = Path(__file__).resolve().parent.parent
 G0 = ROOT / "experiments" / "g0"
@@ -80,7 +83,30 @@ def secrets() -> None:
     """Scan the full history and the working tree."""
     safe = ("GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=safe.directory", "GIT_CONFIG_VALUE_0=/src")
     container(GITLEAKS, "git", "--redact", "--no-banner", "/src", env=safe)
-    container(GITLEAKS, "dir", "--redact", "--no-banner", "/src")
+    # Only files that could be committed: .env holds real local secrets on purpose.
+    listed = subprocess.run(
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+        cwd=ROOT, check=True, capture_output=True, text=True, encoding="utf-8",
+    ).stdout.split("\0")  # fmt: skip
+    with tempfile.TemporaryDirectory() as tmp:
+        for name in listed:
+            if name and (ROOT / name).is_file():
+                target = Path(tmp) / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / name, target)
+        run(
+            "docker",
+            "run",
+            "--rm",
+            "-v",
+            f"{tmp}:/tree:ro",
+            GITLEAKS,
+            "dir",
+            "-v",
+            "--redact",
+            "--no-banner",
+            "/tree",
+        )
 
 
 def sast() -> None:
@@ -112,13 +138,104 @@ def experiments() -> None:
             sys.exit(code)
 
 
+def env() -> None:
+    """Create .env with random secrets. An existing file is never changed."""
+    target = ROOT / ".env"
+    if target.exists():
+        return
+    names = re.findall(r"^([A-Z_]+)=", (ROOT / ".env.example").read_text(encoding="utf-8"), re.MULTILINE)
+    target.write_text("".join(f"{n}={token_hex(32)}\n" for n in names), encoding="utf-8", newline="\n")
+    print("wrote .env with new random secrets")
+
+
+def up() -> None:
+    """Start the platform and register the fictional banks."""
+    env()
+    run("docker", "compose", "up", "-d", "--build", "--wait")
+    run("docker", "compose", "run", "--rm", "simulator", "seed")
+
+
+def down() -> None:
+    """Stop the platform and delete its data."""
+    env()
+    run("docker", "compose", "--profile", "run", "down", "-v", "--remove-orphans")
+
+
+def unit() -> None:
+    """Go tests with a real Redis and Postgres, and the control plane tests."""
+    env()
+    run("docker", "compose", "up", "-d", "--wait", "postgres", "redis")
+    # Control plane tests first: they also prepare the test database.
+    run("docker", "compose", "run", "--rm", "--build", "control-plane-tests")
+    secret = dict(re.findall(r"^(\w+)=(.+)$", (ROOT / ".env").read_text(encoding="utf-8"), re.MULTILINE))
+    # Passed to Docker by name, so the values are not printed.
+    os.environ["TEST_REDIS_PASSWORD"] = secret["AEGIS_REDIS_PASSWORD"]
+    os.environ["TEST_EVENTS_URL"] = (
+        f"postgres://aegis_ingest:{secret['AEGIS_INGEST_PASSWORD']}@postgres/aegis_test"
+    )
+    run(
+        "docker", "run", "--rm", "--network", "aegis_core", "-v", f"{ROOT / 'gateway'}:/src", "-w", "/src",
+        "-v", "aegis-gocache:/go", "-e", "GOCACHE=/go/cache", "-e", "TEST_REDIS_ADDR=redis:6379",
+        "-e", "TEST_REDIS_PASSWORD", "-e", "TEST_EVENTS_URL", GO,
+        "sh", "-c", "go mod tidy -diff && go vet ./... && go test ./...",
+    )  # fmt: skip
+
+
+def attack() -> None:
+    """Attack the running platform, then repeat while dependencies are down."""
+
+    def simulate(*args: str) -> None:
+        run("docker", "compose", "run", "--rm", "--no-deps", "simulator", *args)
+
+    exposed = subprocess.run(
+        ["docker", "compose", "ps", "--format", "{{.Service}} {{.Ports}}"],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    published = set(re.findall(r"(\S+):(\d+)->", exposed))
+    if published != {("127.0.0.1", "18000"), ("127.0.0.1", "18080")}:
+        sys.exit(f"attack: unexpected published ports {published}")
+    print("PASS  only the edge and the control plane are published, on 127.0.0.1", flush=True)
+    simulate("attack")
+    run("docker", "compose", "run", "--rm", "--no-deps", "outsider")
+    run("docker", "compose", "stop", "redis")
+    simulate("degraded", "redis")
+    run("docker", "compose", "start", "redis")
+    run("docker", "compose", "stop", "control-plane", "postgres")
+    simulate("degraded", "control-plane")
+    # A gateway restarted now must start from its saved policies.
+    run("docker", "compose", "restart", "--no-deps", "gateway")
+    time.sleep(5)
+    simulate("degraded", "control-plane")
+    run("docker", "compose", "stop", "gateway")
+    simulate("degraded", "gateway")
+    run("docker", "compose", "up", "-d", "--wait")
+    simulate("degraded", "recovered")
+
+
+def load() -> None:
+    """Measure latency and throughput while mixing in attacks."""
+    run("docker", "compose", "run", "--rm", "--no-deps", "load", "/scripts/gateway.js")
+
+
+def e2e() -> None:
+    """A fresh platform: attacked, with dependencies stopped, then under load."""
+    down()
+    up()
+    attack()
+    load()
+
+
 def check() -> None:
-    for step in (guard, lint, secrets, sast, deps, experiments):
+    for step in (guard, lint, secrets, sast, deps, experiments, unit, e2e):
         print(f"\n=== {step.__name__}", flush=True)
         step()
 
 
-COMMANDS = {f.__name__: f for f in (setup, guard, lint, secrets, sast, deps, experiments, check)}
+STEPS = (setup, env, up, down, guard, lint, secrets, sast, deps, experiments, unit, attack, load, e2e, check)
+COMMANDS = {f.__name__: f for f in STEPS}
 
 if __name__ == "__main__":
     if len(sys.argv) != 2 or sys.argv[1] not in COMMANDS:

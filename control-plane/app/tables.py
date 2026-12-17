@@ -1,0 +1,59 @@
+"""Table descriptions for queries. The migrations in /database own the schema."""
+
+from sqlalchemy import TIMESTAMP, BigInteger, Boolean, Column, Integer, MetaData, Table, Text, Uuid, text
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+
+metadata = MetaData()
+
+
+def _t(name: str, *columns: Column) -> Table:
+    return Table(name, metadata, *columns)
+
+
+def _id() -> Column:
+    return Column("id", Uuid, primary_key=True, server_default=text("uuidv7()"))
+
+
+def _ts(name: str) -> Column:
+    return Column(name, TIMESTAMP(timezone=True), server_default=text("now()"))
+
+
+def _c(name: str, kind=Text) -> Column:
+    return Column(name, kind)
+
+
+tenants = _t("tenants", _id(), _c("slug"), _c("name"), _c("status"), _ts("created_at"))
+tenant_hosts = _t("tenant_hosts", _c("host"), _c("tenant_id", Uuid))
+tenant_issuers = _t("tenant_issuers", _c("issuer"), _c("tenant_id", Uuid), _c("audience"), _c("jwks_url"))
+apis = _t(
+    "api_inventory", _id(), _c("tenant_id", Uuid), _c("name"), _c("upstream"), _c("owner_team"),
+    _c("environment"), _c("classification"), _ts("created_at"), _ts("updated_at"),
+)  # fmt: skip
+specifications = _t(
+    "api_specifications", _id(), _c("tenant_id", Uuid), _c("api_id", Uuid), _c("version", Integer),
+    _c("sha256"), _c("document", JSONB), _c("created_by"), _ts("created_at"),
+)  # fmt: skip
+endpoints = _t(
+    "api_endpoints", _id(), _c("tenant_id", Uuid), _c("api_id", Uuid), _c("method"), _c("path"),
+    _c("route_class"), _c("deprecated", Boolean),
+)  # fmt: skip
+credentials = _t(
+    "api_credentials", _id(), _c("tenant_id", Uuid), _c("name"), _c("key_id"), _c("secret_hash"),
+    _c("roles", ARRAY(Text)), Column("expires_at", TIMESTAMP(timezone=True)),
+    Column("revoked_at", TIMESTAMP(timezone=True)), _c("created_by"), _ts("created_at"),
+)  # fmt: skip
+policies = _t(
+    "security_policies", _id(), _c("tenant_id", Uuid), _c("name"), _c("status"), _c("definition", JSONB),
+    _c("created_by"), _ts("created_at"), _ts("updated_at"),
+)  # fmt: skip
+events = _t(
+    "security_events", _c("schema_version", Integer), _c("event_id", Uuid), _c("tenant_id", Uuid),
+    Column("occurred_at", TIMESTAMP(timezone=True)), _c("event_type"), _c("severity"), _c("action"),
+    _c("reason_code"), _c("source_ip"), _c("principal_kind"), _c("principal_id"), _c("api_id", Uuid),
+    _c("route"), _c("http_method"), _c("path"), _c("status_code", Integer), _c("policy_id", Uuid),
+    _c("request_id"), _c("gateway_id"), _c("latency_us", BigInteger),
+)  # fmt: skip
+audit_logs = _t(
+    "audit_logs", _id(), _c("tenant_id", Uuid), _ts("occurred_at"), _c("actor"), _c("action"),
+    _c("target_type"), _c("target_id"), _c("detail", JSONB),
+)  # fmt: skip

@@ -1,0 +1,62 @@
+openapi: 3.0.3
+info: { title: Bank customer API, version: "1.0" }
+paths:
+  /api/v1/branches:
+    get:
+      x-aegis-class: public
+      responses: { "200": { description: Branch list } }
+  /api/v1/accounts/{account_id}:
+    get:
+      parameters:
+        - { name: account_id, in: path, required: true, schema: { type: string, pattern: "^acc-[0-9]{4}$" } }
+      responses: { "200": { description: Account } }
+  /api/v1/customers/{customer_id}:
+    parameters:
+      - { name: customer_id, in: path, required: true, schema: { type: string, pattern: "^cust-[0-9]{3}$" } }
+    get:
+      responses: { "200": { description: Profile } }
+    patch:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              properties:
+                email: { type: string, maxLength: 254 }
+                phone: { type: string, maxLength: 32 }
+      responses: { "200": { description: Profile } }
+  /api/v1/payments:
+    post:
+      x-aegis-class: critical
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [from_account, to_account, amount]
+              properties:
+                from_account: { type: string, pattern: "^acc-[0-9]{4}$" }
+                to_account: { type: string, pattern: "^acc-[0-9]{4}$" }
+                amount: { type: integer, minimum: 1, maximum: 100000 }
+      responses: { "201": { description: Accepted } }
+  /api/v1/webhooks/test:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [callback_url]
+              properties:
+                callback_url: { type: string, maxLength: 200, pattern: "^https://hooks\\.partner\\.test/[a-z0-9/-]*$" }
+      responses: { "200": { description: Result } }
+  /api/v1/reports/{report_id}:
+    get:
+      parameters:
+        - { name: report_id, in: path, required: true, schema: { type: string, pattern: "^rep-[0-9]{1,6}$" } }
+        - { name: format, in: query, schema: { type: string, enum: [json, csv] } }
+      responses: { "200": { description: Report } }

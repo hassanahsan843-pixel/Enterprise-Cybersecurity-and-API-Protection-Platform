@@ -2,21 +2,48 @@
 
 An inline security platform for APIs. It sits between clients and backend services, decides whether each request is allowed, blocked or challenged, and gives security teams the tools to investigate.
 
-> **Status: foundation complete (G0).** The architecture is tested by experiments. The product is not built yet. Not for use with real systems; see [SECURITY.md](SECURITY.md).
+> **Status: core gateway working (G1).** It blocks real attacks against a bundled, deliberately vulnerable bank. It has had no independent review. Not for use with real systems; see [SECURITY.md](SECURITY.md).
 
 | Generation | Scope | State |
 |---|---|---|
 | G0 | Foundation and risk experiments | Complete |
-| G1 | Core gateway | Next |
-| G2 | Identity, tenancy and policies | |
+| G1 | Core gateway | Complete |
+| G2 | Identity, tenancy and policies | Next |
 | G3 | Threat detection | |
 | G4 | Vulnerability assessment | |
 | G5 | Machine learning | |
 | G6 | SOC dashboard | |
 | G7 | Production engineering | |
 
+## Try it
+
+Requires Docker and [uv](https://docs.astral.sh/uv/). The first start builds the images.
+
+```powershell
+uv run --no-project scripts/dev.py up
+```
+
+```powershell
+uv run --no-project scripts/dev.py attack
+```
+
+`up` starts the platform and registers two fictional banks. `attack` sends every attack twice, straight to the vulnerable bank and through the gateway, then repeats the checks with Redis, the control plane and the gateway stopped. Results measured so far are in [testing](docs/testing.md).
+
+| Address | Service |
+|---|---|
+| `http://127.0.0.1:18080` | Gateway (hosts `bank-a.lab.test`, `bank-b.lab.test`) |
+| `http://127.0.0.1:18000/docs` | Control plane API |
+
+```powershell
+uv run --no-project scripts/dev.py down
+```
+
+`down` stops everything and deletes its data.
+
 ## Documents
 
+- [Architecture](docs/architecture.md)
+- [Testing and results](docs/testing.md)
 - [Implementation plan](docs/IMPLEMENTATION_PLAN.md)
 - [Threat model](docs/security/threat-model.md)
 - [Decision records](docs/adr)
