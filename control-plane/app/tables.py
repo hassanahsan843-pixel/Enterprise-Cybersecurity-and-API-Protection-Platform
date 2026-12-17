@@ -1,6 +1,18 @@
 """Table descriptions for queries. The migrations in /database own the schema."""
 
-from sqlalchemy import TIMESTAMP, BigInteger, Boolean, Column, Integer, MetaData, Table, Text, Uuid, text
+from sqlalchemy import (
+    TIMESTAMP,
+    BigInteger,
+    Boolean,
+    Column,
+    FetchedValue,
+    Integer,
+    MetaData,
+    Table,
+    Text,
+    Uuid,
+    text,
+)
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 
 metadata = MetaData()
@@ -43,8 +55,24 @@ credentials = _t(
     Column("revoked_at", TIMESTAMP(timezone=True)), _c("created_by"), _ts("created_at"),
 )  # fmt: skip
 policies = _t(
-    "security_policies", _id(), _c("tenant_id", Uuid), _c("name"), _c("status"), _c("definition", JSONB),
+    "security_policies", _id(), _c("tenant_id", Uuid), _c("name"), _c("active_version", Uuid),
     _c("created_by"), _ts("created_at"), _ts("updated_at"),
+)  # fmt: skip
+versions = _t(
+    "policy_versions", _id(), _c("tenant_id", Uuid), _c("policy_id", Uuid), _c("version", Integer),
+    _c("definition", JSONB), _c("enabled", Boolean), Column("content_hash", Text, FetchedValue()),
+    _c("reason"), _c("created_by"), _ts("created_at"),
+)  # fmt: skip
+approvals = _t(
+    "policy_approvals", _c("tenant_id", Uuid), _c("version_id", Uuid), _c("content_hash"), _c("author"),
+    _c("approver"), _c("decision"), _c("comment"), _ts("decided_at"),
+)  # fmt: skip
+revocations = _t(
+    "token_revocations", _id(), _c("tenant_id", Uuid), _c("kind"), _c("value"), _c("reason"),
+    _ts("revoked_at"), _ts("expires_at"), _c("created_by"),
+)  # fmt: skip
+gateway_nodes = _t(
+    "gateway_nodes", _c("node_id"), _c("bundle_seq", BigInteger), Column("last_seen", TIMESTAMP(timezone=True))
 )  # fmt: skip
 events = _t(
     "security_events", _c("schema_version", Integer), _c("event_id", Uuid), _c("tenant_id", Uuid),
@@ -54,6 +82,6 @@ events = _t(
     _c("request_id"), _c("gateway_id"), _c("latency_us", BigInteger),
 )  # fmt: skip
 audit_logs = _t(
-    "audit_logs", _id(), _c("tenant_id", Uuid), _ts("occurred_at"), _c("actor"), _c("action"),
+    "audit_logs", _id(), Column("seq", BigInteger, FetchedValue()), _c("tenant_id", Uuid), _ts("occurred_at"), _c("actor"), _c("action"),
     _c("target_type"), _c("target_id"), _c("detail", JSONB),
 )  # fmt: skip

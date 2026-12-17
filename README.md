@@ -8,7 +8,7 @@ An inline security platform for APIs. It sits between clients and backend servic
 |---|---|---|
 | G0 | Foundation and risk experiments | Complete |
 | G1 | Core gateway | Complete |
-| G2 | Identity, tenancy and policies | Next |
+| G2 | Identity, tenancy and policies | Policy approval, signed bundles and revocation complete; login next |
 | G3 | Threat detection | |
 | G4 | Vulnerability assessment | |
 | G5 | Machine learning | |

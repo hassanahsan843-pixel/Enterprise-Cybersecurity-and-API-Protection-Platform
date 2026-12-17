@@ -9,6 +9,7 @@ import (
 
 // Bundle is the wire format produced by the control plane.
 type Bundle struct {
+	Seq     int64        `json:"seq"` // always increases
 	Version string       `json:"version"`
 	Tenants []TenantSpec `json:"tenants"`
 }
@@ -21,6 +22,14 @@ type TenantSpec struct {
 	APIs        []APISpec    `json:"apis"`
 	Policies    []PolicySpec `json:"policies"`
 	Credentials []Credential `json:"credentials"`
+	Revocations []Revocation `json:"revocations"`
+}
+
+// Revocation refuses tokens before they expire.
+type Revocation struct {
+	Kind  string `json:"kind"` // token | session | subject
+	Value string `json:"value"`
+	At    int64  `json:"at"` // Unix time
 }
 
 type Issuer struct {

@@ -1,4 +1,4 @@
-# Architecture (G1)
+# Architecture
 
 ```mermaid
 flowchart LR
@@ -37,6 +37,18 @@ Checks run in this order, cheapest first, and stop at the first failure.
 
 The gateway sets `x-aegis-upstream`, and Envoy routes by that header alone. Without a decision there is no route, so a gateway failure cannot open access.
 
+With each approved request the gateway sends `x-aegis-assertion`, a signed statement valid for 30 seconds and bound to that backend, method and path. The secured bank refuses requests without it, so a valid customer token alone does not get past the gateway.
+
+## Changing a policy
+
+1. Someone proposes a version. Nothing changes yet. Switching a policy off is a version too.
+2. A **different** administrator approves that exact content, identified by its hash.
+3. The version is activated. Gateways enforce it within seconds.
+
+Versions never change. Returning to old content creates a new version that needs approval again. These rules are database constraints, so a fault in the application cannot skip them.
+
+Every administrative change is written to an audit log in which each entry contains the hash of the one before. `GET /api/v1/audit-logs/verify` finds altered or missing entries.
+
 ## Networks
 
 | Network | Members | Reachable from the host |
@@ -52,6 +64,7 @@ The gateway sets `x-aegis-upstream`, and Envoy routes by that header alone. With
 | Redis | Critical routes return 503. Others use half the limit, counted per replica |
 | Control plane, PostgreSQL | Enforcement continues, also after a gateway restart. Events wait in memory |
 | Gateway | Every request fails, public ones included |
+| Control plane, for over an hour | Critical routes return 503, because policies can no longer be confirmed. Others continue |
 | Token issuer | Known signing keys keep working |
 
 ## Configuration safety
@@ -60,10 +73,12 @@ The control plane checks a policy against the imported specifications before act
 
 ## Known limits
 
-- Traffic inside the platform is plain HTTP, and backends trust the network. mTLS and a signed assertion come in G2, production TLS in G7.
-- A token stays valid until it expires. Revocation comes in G2; API keys are revoked within seconds.
-- Policy bundles are authenticated by a shared token but not signed (G2).
-- Object rules compare a path or body value with a token claim. Ownership lookups come in G2.
-- Responses are not inspected, except that backend errors are replaced. Field masking comes in G2.
+- Traffic inside the platform is plain HTTP. TLS comes in G7.
+- A backend is protected from direct calls only if it checks the assertion, as the secured bank does. The assertion does not cover the body.
+- Operators log in through the lab's token issuer, which signs anything. "Two people" means two accounts until Keycloak arrives in G2b.
+- There is no emergency path around approval, so a tenant with one administrator cannot change policies.
+- Someone who controls the database owner account can rewrite the whole audit chain. Detecting that needs a copy kept elsewhere (G6).
+- Object rules compare a path or body value with a token claim. Ownership lookups come in G2b.
+- Responses are not inspected, except that backend errors are replaced. Field masking comes in G2b.
 - Only OpenAPI 3.0 and JSON bodies up to 64 KB. Schemas using `allOf`, `anyOf` or `oneOf` keep undeclared fields unless they say `additionalProperties: false`.
 - Events waiting in memory are lost if a gateway crashes. Kafka comes in G3.

@@ -59,8 +59,8 @@ def client(bearer: str | None = None) -> httpx.AsyncClient:
     return httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test", headers=headers)
 
 
-def as_role(role: str, tenant=None) -> httpx.AsyncClient:
-    return client(token([role], tenant))
+def as_role(role: str, tenant=None, **claims) -> httpx.AsyncClient:
+    return client(token([role], tenant, **claims))
 
 
 async def new_tenant() -> str:
@@ -81,6 +81,13 @@ async def tenant() -> str:
 @pytest.fixture
 async def admin(tenant):
     async with as_role("security_admin", tenant) as c:
+        yield c
+
+
+@pytest.fixture
+async def reviewer(tenant):
+    """A second administrator of the same tenant."""
+    async with as_role("security_admin", tenant, sub="reviewer") as c:
         yield c
 
 

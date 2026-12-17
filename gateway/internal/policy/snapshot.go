@@ -20,6 +20,7 @@ const (
 
 // Snapshot is immutable once built and is swapped atomically.
 type Snapshot struct {
+	Seq     int64
 	Version string
 	tenants map[string]*Tenant // by ID
 	hosts   map[string]*Tenant
@@ -30,6 +31,7 @@ type Tenant struct {
 	ID, Slug    string
 	Issuers     map[string]Issuer
 	Credentials map[string]Credential
+	revoked     map[string]int64 // latest time, by kind and value
 	spec        TenantSpec
 	root        *node
 }
@@ -94,7 +96,7 @@ func (s *Snapshot) ByIssuer(iss string) *Tenant { return s.issuers[iss] }
 // a broken policy cannot delay a revocation. With no previous version the
 // tenant is not served.
 func Compile(b *Bundle, prev *Snapshot) (*Snapshot, error) {
-	s := &Snapshot{Version: b.Version, tenants: map[string]*Tenant{}, hosts: map[string]*Tenant{}, issuers: map[string]*Tenant{}}
+	s := &Snapshot{Seq: b.Seq, Version: b.Version, tenants: map[string]*Tenant{}, hosts: map[string]*Tenant{}, issuers: map[string]*Tenant{}}
 	var problems []error
 	for _, spec := range b.Tenants {
 		t, err := compileTenant(spec)
@@ -143,13 +145,30 @@ func compileTenant(spec TenantSpec) (*Tenant, error) {
 }
 
 func (t *Tenant) setIdentities(spec TenantSpec) {
-	t.Issuers, t.Credentials = map[string]Issuer{}, map[string]Credential{}
+	t.Issuers, t.Credentials, t.revoked = map[string]Issuer{}, map[string]Credential{}, map[string]int64{}
+	for _, r := range spec.Revocations {
+		key := r.Kind + "\x00" + r.Value
+		t.revoked[key] = max(t.revoked[key], r.At)
+	}
 	for _, i := range spec.Issuers {
 		t.Issuers[i.Issuer] = i
 	}
 	for _, c := range spec.Credentials {
 		t.Credentials[c.KeyID] = c
 	}
+}
+
+// Revoked reports whether a token was withdrawn. A user's revocation covers
+// tokens issued up to that moment, so the user can log in again.
+func (t *Tenant) Revoked(tokenID, session, subject string, issued time.Time) bool {
+	if _, ok := t.revoked["token\x00"+tokenID]; ok && tokenID != "" {
+		return true
+	}
+	if _, ok := t.revoked["session\x00"+session]; ok && session != "" {
+		return true
+	}
+	at, ok := t.revoked["subject\x00"+subject]
+	return ok && issued.Unix() <= at
 }
 
 func compileAPI(api APISpec) ([]*Route, error) {

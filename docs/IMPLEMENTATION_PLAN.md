@@ -692,6 +692,15 @@ Each generation ends with a tagged release, updated documents and a demo script.
 
 ### G2: Identity and policies
 
+Delivered in two parts, because together they are too large to review:
+
+| Part | Items below | State |
+|---|---|---|
+| G2a | 6 (without dry run), 7, 8, 10, and the signed backend assertion | Complete |
+| G2b | 1–5, 9, policy dry run, break-glass action | Next |
+
+Revocations travel in the signed bundle instead of Redis; see [ADR 0006](adr/0006-signed-policy-bundles.md).
+
 **Build**
 1. Keycloak with realm configuration in code; two realms; clients with PKCE and exact redirect URIs.
 2. BFF login, sessions, refresh rotation, logout, back-channel logout.

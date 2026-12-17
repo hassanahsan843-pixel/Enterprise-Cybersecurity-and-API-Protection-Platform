@@ -20,9 +20,17 @@ from app.tables import audit_logs
 READ = {"apis:read", "policies:read", "events:read", "credentials:read"}
 ROLE_PERMISSIONS: dict[str, set[str]] = {
     "security_analyst": READ,
-    "security_admin": READ | {"apis:write", "policies:write", "credentials:write", "audit:read"},
+    "security_admin": READ
+    | {
+        "apis:write",
+        "policies:write",
+        "credentials:write",
+        "audit:read",
+        "policies:approve",
+        "tokens:revoke",
+    },
     # Runs the platform, not a tenant. It has no access to tenant data.
-    "super_admin": {"tenants:read", "tenants:write", "platform-events:read"},
+    "super_admin": {"tenants:read", "tenants:write", "platform-events:read", "gateways:read"},
 }
 
 

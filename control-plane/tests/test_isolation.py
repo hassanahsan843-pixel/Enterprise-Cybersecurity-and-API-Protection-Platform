@@ -93,8 +93,8 @@ async def test_events(ingest, tenant):
     )
 
 
-async def test_platform_role_cannot_read_policies_of_the_future(tenant):
+async def test_platform_role_cannot_change_policies(tenant):
     """The platform role reads configuration for bundles but cannot change it."""
     with pytest.raises(DBAPIError):
         async with db.platform_tx() as c:
-            await c.execute(update(policies).values(status="disabled"))
+            await c.execute(update(policies).values(active_version=None))

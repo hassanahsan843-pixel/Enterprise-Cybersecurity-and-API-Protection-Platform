@@ -20,15 +20,15 @@ Anonymous internet client; authenticated customer; malicious or careless tenant 
 | T02 | Elevation | Gateway outage opens access | Fail closed | Proven |
 | T03 | Denial | Oversized body holds a connection open | Size check at headers, request timeout | Proven |
 | T04 | Tampering | Parser mismatch or request smuggling | Envoy rejects ambiguous framing, encoded slashes and underscore headers | Proven for listed cases; our path and JSON parsers are fuzzed |
-| T05 | Elevation | Backend contacted directly | Network isolation, mTLS, signed assertion | Isolation proven from the edge; mTLS and assertion planned (G2) |
+| T05 | Elevation | Backend contacted directly | Network isolation, mTLS, signed assertion | Isolation proven from the edge; signed assertion proven with the secured bank; mTLS planned (G7) |
 | T06 | Spoofing | Forged internal headers or client IP | Overwrite internal headers, take the address from the connection | Proven |
 | T07 | Disclosure | Tenant context leaks through pooled connections | Transaction-local setting, forced RLS | Proven |
 | T08 | Disclosure | RLS bypass through partitions or views | No partition grants, invoker views | Proven |
-| T09 | Spoofing | Stolen or revoked token reused | Short lifetime, denylist | Planned (G2) |
-| T10 | Elevation | BOLA across customers | Three object modes, plus backend checks | Claim binding proven; ownership lookup and policy engine planned (G2) |
-| T11 | Tampering | Forged or replayed old policy bundle | Signature and increasing version | Planned (G2) |
-| T12 | Elevation | Administrator approves their own policy | Two-person rule in the database | Planned (G2) |
-| T13 | Repudiation | Audit history altered | Append-only, hash chain, external copy | Planned (G2) |
+| T09 | Spoofing | Stolen or revoked token reused | Short lifetime, revocation list in the signed bundle | Proven |
+| T10 | Elevation | BOLA across customers | Three object modes, plus backend checks | Claim binding proven; ownership lookup and policy engine planned (G2b) |
+| T11 | Tampering | Forged or replayed old policy bundle | Signature, increasing number, signed freshness | Proven |
+| T12 | Elevation | Administrator approves their own policy | Two-person rule in the database | Proven for separate accounts; separate people need G2b login |
+| T13 | Repudiation | Audit history altered | Append-only, hash chain, external copy | Chain proven; external copy planned (G6) |
 | T14 | Disclosure | SSRF through upstreams, OpenAPI `$ref`, scanner, webhooks | Address checks after DNS, allowlists | Proven for upstreams and `$ref`; request schemas refuse unlisted webhook targets; egress control G3, scanner G4 |
 | T15 | Tampering | Stored XSS or spreadsheet formulas in event data | Escaping, CSP, safe exports | Planned (G6) |
 | T16 | Denial | Attacker locks out a victim using failures in their name | Risk attaches to source; step-up for accounts | Planned (G3) |

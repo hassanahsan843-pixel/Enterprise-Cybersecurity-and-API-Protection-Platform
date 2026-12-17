@@ -1,4 +1,4 @@
-# Testing and results (G1)
+# Testing and results
 
 | Command | Covers |
 |---|---|
@@ -19,7 +19,7 @@ A 403 alone proves little, so each scenario checks:
 3. the backend's own counter shows it received **nothing**,
 4. the security event has the right reason code.
 
-Scenarios are in [scenarios.yaml](../lab/attack_simulator/scenarios.yaml). They cover all G1 scenarios in the specification, from reading another customer's account to server-side request forgery.
+Scenarios are in [scenarios.yaml](../lab/attack_simulator/scenarios.yaml). Further checks, such as revocation and approval, are in [the simulator](../lab/attack_simulator/__main__.py). Together they cover all G1 scenarios in the specification, from reading another customer's account to server-side request forgery.
 
 ## Other checks worth knowing
 
@@ -27,7 +27,18 @@ Scenarios are in [scenarios.yaml](../lab/attack_simulator/scenarios.yaml). They 
 - The database test finds every table with a `tenant_id` and fails if one lacks row-level security.
 - Path and JSON parsing have fuzz tests.
 
+- A gateway refuses bundles that are altered, older, signed with another key or replayed.
+- Policy approval is tested against the database directly, without the application.
+- Audit entries are altered and deleted with the database owner's account, and verification finds it.
+
+## Revocation
+
+Both gateways refused a revoked token, then all tokens of a user, within 1.8 seconds. The limit in the test is 6 seconds.
+
 ## Load
+
+Measured for G1. With the signed assertion added in G2a, 200 requests per second gave 2.7 / 4.4 ms, no slower than before.
+
 
 One laptop runs the clients, gateway, database and backend together, so these numbers show overhead, **not capacity**. Each rate ran for 30 seconds, once.
 

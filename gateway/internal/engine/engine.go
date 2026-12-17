@@ -49,6 +49,8 @@ var verdicts = map[string]Verdict{
 	"TOKEN_INVALID":            {401, "AUTHENTICATION_FAILURE", "MEDIUM"},
 	"TOKEN_SIGNATURE_INVALID":  {401, "AUTHENTICATION_FAILURE", "HIGH"},
 	"TOKEN_EXPIRED":            {401, "AUTHENTICATION_FAILURE", "LOW"},
+	"TOKEN_REVOKED":            {401, "AUTHENTICATION_FAILURE", "HIGH"},
+	"POLICY_STALE":             {503, "GATEWAY_ERROR", "CRITICAL"},
 	"TOKEN_WRONG_AUDIENCE":     {401, "AUTHENTICATION_FAILURE", "MEDIUM"},
 	"TOKEN_WRONG_TYPE":         {401, "AUTHENTICATION_FAILURE", "MEDIUM"},
 	"TOKEN_ISSUER_UNTRUSTED":   {401, "AUTHENTICATION_FAILURE", "HIGH"},
@@ -91,6 +93,8 @@ type Limiter interface {
 
 type Engine struct {
 	Snapshot func() *policy.Snapshot
+	// Stale reports that the policies could not be confirmed for too long.
+	Stale    func() bool
 	Verifier *auth.Verifier
 	Limiter  Limiter
 	// Flood caps requests per address and replica before any costly work.
@@ -148,6 +152,9 @@ func (e *Engine) Headers(ctx context.Context, r *Request) (reason string, needBo
 		return "UNKNOWN_ENDPOINT", false
 	}
 	r.Route = route
+	if route.Class == policy.ClassCritical && e.Stale != nil && e.Stale() {
+		return "POLICY_STALE", false
+	}
 
 	for _, rule := range route.IPs {
 		if rule.Blocks(r.IP) {

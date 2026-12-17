@@ -7,7 +7,7 @@ from sqlalchemy import insert, select, update
 from app.db import platform_tx
 from app.models import TenantIn
 from app.security import Operator, audit, require
-from app.tables import events, tenant_hosts, tenant_issuers, tenants
+from app.tables import events, gateway_nodes, tenant_hosts, tenant_issuers, tenants
 
 router = APIRouter(tags=["platform"])
 
@@ -61,3 +61,11 @@ async def platform_events(op: Annotated[Operator, Depends(require("platform-even
             .limit(100)
         )
         return (await c.execute(q)).mappings().all()
+
+
+@router.get("/platform/gateways")
+async def list_gateways(op: Annotated[Operator, Depends(require("gateways:read"))]):
+    """Which policy bundle each gateway enforces, and when it last asked."""
+    async with platform_tx() as c:
+        query = select(gateway_nodes).order_by(gateway_nodes.c.last_seen.desc()).limit(100)
+        return (await c.execute(query)).mappings().all()

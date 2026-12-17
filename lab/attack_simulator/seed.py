@@ -47,6 +47,11 @@ POLICIES = {
 }
 
 
+def approve(who, policy_id: str, version: dict) -> None:
+    body = {"content_hash": version["content_hash"]}
+    who.post(f"/policies/{policy_id}/versions/{version['version']}/approve", json=body).raise_for_status()
+
+
 def tenant(slug: str) -> None:
     issuer = {"issuer": f"{ISSUER}/{slug}", "audience": "bank-api", "jwks_url": f"{ISSUER}/{slug}/jwks"}
     body = {"slug": slug, "name": f"Fictional {slug}", "hosts": [f"{slug}.lab.test"], "issuers": [issuer]}
@@ -56,6 +61,7 @@ def tenant(slug: str) -> None:
         return
     reply.raise_for_status()
     admin = operator("security_admin", reply.json()["id"])
+    second = operator("security_admin", reply.json()["id"], name="reviewer")  # changes need two people
     for part in ("customer", "admin"):
         body = {
             "name": f"{part}-api",
@@ -68,9 +74,10 @@ def tenant(slug: str) -> None:
         result = admin.post(f"/apis/{api['id']}/import-openapi", content=document).raise_for_status().json()
         print(f"{slug}: {part}-api registered with {result['endpoints']} endpoints")
     for name, definition in POLICIES.items():
-        body = {"name": name, "definition": definition}
+        body = {"name": name, "definition": definition, "reason": "Initial setup of the lab"}
         policy = admin.post("/policies", json=body).raise_for_status().json()
-        admin.post(f"/policies/{policy['id']}/activate").raise_for_status()
+        approve(second, policy["id"], policy["proposed"])
+        admin.post(f"/policies/{policy['id']}/versions/1/activate").raise_for_status()
     print(f"{slug}: {len(POLICIES)} policies active")
 
 

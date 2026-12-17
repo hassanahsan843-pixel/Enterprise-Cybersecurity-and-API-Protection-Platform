@@ -33,7 +33,15 @@ EXPECTED = {
     ("POST", f"{P}/policies"): "policies:write",
     ("GET", f"{P}/policies"): "policies:read",
     ("GET", f"{P}/policies/{{policy_id}}"): "policies:read",
-    ("POST", f"{P}/policies/{{policy_id}}/{{action}}"): "policies:write",
+    ("GET", f"{P}/policies/{{policy_id}}/versions"): "policies:read",
+    ("POST", f"{P}/policies/{{policy_id}}/versions"): "policies:write",
+    ("POST", f"{P}/policies/{{policy_id}}/rollback"): "policies:write",
+    ("POST", f"{P}/policies/{{policy_id}}/versions/{{version}}/activate"): "policies:write",
+    ("POST", f"{P}/policies/{{policy_id}}/versions/{{version}}/{{decision}}"): "policies:approve",
+    ("POST", f"{P}/revocations"): "tokens:revoke",
+    ("GET", f"{P}/revocations"): "credentials:read",
+    ("GET", f"{P}/audit-logs/verify"): "audit:read",
+    ("GET", f"{P}/platform/gateways"): "gateways:read",
     ("POST", f"{P}/tenants"): "tenants:write",
     ("GET", f"{P}/tenants"): "tenants:read",
     ("POST", f"{P}/tenants/{{tenant_id}}/{{state}}"): "tenants:write",
@@ -50,7 +58,7 @@ def test_every_route_is_covered():
 
 def url(path: str) -> str:
     return path.format(api_id=uuid4(), credential_id=uuid4(), event_id=uuid4(), policy_id=uuid4(), tenant_id=uuid4(),
-                       action="disable", state="suspend")  # fmt: skip
+                       version=1, decision="approve", state="suspend")  # fmt: skip
 
 
 @pytest.mark.parametrize(("method", "path"), EXPECTED)

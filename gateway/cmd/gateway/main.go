@@ -3,6 +3,8 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
+	"encoding/hex"
 	"fmt"
 	"log/slog"
 	"net"
@@ -62,10 +64,35 @@ func env(name, fallback string) string {
 	return fallback
 }
 
+// keyFromEnv reads 32 bytes written as hexadecimal.
+func keyFromEnv(name string) ([]byte, error) {
+	key, err := hex.DecodeString(os.Getenv(name))
+	if err != nil || len(key) != 32 {
+		return nil, fmt.Errorf("%s must be 64 hexadecimal digits", name)
+	}
+	return key, nil
+}
+
 func run() error {
 	pepper, token := os.Getenv("AEGIS_KEY_PEPPER"), os.Getenv("AEGIS_GATEWAY_TOKEN")
 	if len(pepper) < 32 || len(token) < 32 {
 		return fmt.Errorf("AEGIS_KEY_PEPPER and AEGIS_GATEWAY_TOKEN must be at least 32 characters")
+	}
+	trusted, err := keyFromEnv("AEGIS_BUNDLE_PUBLIC_KEY")
+	if err != nil {
+		return err
+	}
+	seed, err := keyFromEnv("AEGIS_ASSERTION_KEY")
+	if err != nil {
+		return err
+	}
+	signer, err := proxy.NewSigner(ed25519.NewKeyFromSeed(seed))
+	if err != nil {
+		return err
+	}
+	maxAge, err := time.ParseDuration(env("AEGIS_POLICY_MAX_AGE", "1h"))
+	if err != nil {
+		return fmt.Errorf("AEGIS_POLICY_MAX_AGE: %w", err)
 	}
 	flood, err := strconv.Atoi(env("AEGIS_FLOOD_RPS", "200"))
 	if err != nil {
@@ -88,24 +115,25 @@ func run() error {
 	})
 	defer rdb.Close()
 
-	verifier := auth.NewVerifier(auth.NewKeys(), []byte(pepper))
-	policies := &bundle.Client{
-		URL: env("AEGIS_BUNDLE_URL", "http://control-plane:8000/internal/v1/bundle"), Token: token,
-		File: env("AEGIS_BUNDLE_FILE", "/data/bundle.json"), Interval: 2 * time.Second, OnChange: verifier.Purge,
-	}
-	go policies.Run(ctx)
-
 	host, err := os.Hostname()
 	if err != nil {
 		return err
 	}
+	verifier := auth.NewVerifier(auth.NewKeys(), []byte(pepper))
+	policies := &bundle.Client{
+		URL: env("AEGIS_BUNDLE_URL", "http://control-plane:8000/internal/v1/bundle"), Token: token,
+		File: env("AEGIS_BUNDLE_FILE", "/data/bundle.json"), Interval: 2 * time.Second, OnChange: verifier.Purge,
+		Key: trusted, Node: host, MaxAge: maxAge,
+	}
+	go policies.Run(ctx)
+
 	server := grpc.NewServer(grpc.MaxConcurrentStreams(10_000))
 	extprocv3.RegisterExternalProcessorServer(server, &proxy.Server{
 		Engine: &engine.Engine{
-			Snapshot: policies.Snapshot, Verifier: verifier, Limiter: ratelimit.New(rdb),
+			Snapshot: policies.Snapshot, Stale: policies.Stale, Verifier: verifier, Limiter: ratelimit.New(rdb),
 			Flood: ratelimit.NewLocal(), FloodRate: rate.Limit(flood), FloodBurst: flood * 2,
 		},
-		Sink: sink, GatewayID: host,
+		Sink: sink, GatewayID: host, Signer: signer,
 	})
 	accesslogv3.RegisterAccessLogServiceServer(server, &proxy.AccessLog{Snapshot: policies.Snapshot, Sink: sink, GatewayID: host})
 
