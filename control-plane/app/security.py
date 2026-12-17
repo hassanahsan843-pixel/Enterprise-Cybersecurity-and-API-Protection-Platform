@@ -48,6 +48,8 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
         "tenants:write",
         "platform-events:read",
         "gateways:read",
+        "upstreams:read",
+        "upstreams:write",
         "platform-members:read",
         "platform-members:write",
     },

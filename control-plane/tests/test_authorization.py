@@ -7,7 +7,7 @@ from app.main import app
 from app.security import ROLE_PERMISSIONS
 from fastapi.routing import APIRoute
 
-from tests.conftest import as_role, client, new_tenant
+from tests.conftest import as_role, backend, client, new_tenant
 
 PUBLIC = {"/healthz", "/readyz"}
 LOGIN = {("GET", "/api/v1/auth/login"), ("GET", "/api/v1/auth/callback")}
@@ -51,6 +51,11 @@ EXPECTED = {
     ("GET", f"{P}/revocations"): "credentials:read",
     ("GET", f"{P}/audit-logs/verify"): "audit:read",
     ("GET", f"{P}/platform/gateways"): "gateways:read",
+    ("GET", f"{P}/upstreams"): "apis:read",
+    ("GET", f"{P}/platform/upstreams"): "upstreams:read",
+    ("POST", f"{P}/platform/upstreams"): "upstreams:write",
+    ("DELETE", f"{P}/platform/upstreams/{{name}}"): "upstreams:write",
+    ("POST", f"{P}/policies/{{policy_id}}/versions/{{version}}/dry-run"): "policies:write",
     ("POST", f"{P}/tenants"): "tenants:write",
     ("GET", f"{P}/tenants"): "tenants:read",
     ("POST", f"{P}/tenants/{{tenant_id}}/{{state}}"): "tenants:write",
@@ -66,7 +71,7 @@ def test_every_route_is_covered():
 
 
 def url(path: str) -> str:
-    return path.format(api_id=uuid4(), credential_id=uuid4(), event_id=uuid4(), policy_id=uuid4(), member_id=uuid4(), tenant_id=uuid4(),
+    return path.format(api_id=uuid4(), credential_id=uuid4(), event_id=uuid4(), policy_id=uuid4(), member_id=uuid4(), name="none", tenant_id=uuid4(),
                        version=1, decision="approve", state="suspend")  # fmt: skip
 
 
@@ -90,10 +95,10 @@ async def test_role(role, method, path, tenant):
 async def test_tenant_comes_from_the_session_only(admin):
     other = await new_tenant()
     async with as_role("security_admin", other) as c:
-        made = (await c.post("/api/v1/apis", json={"name": "theirs", "upstream": "backend"})).json()
+        made = (await c.post("/api/v1/apis", json={"name": "theirs", "upstream": await backend(c)})).json()
     reply = await admin.get("/api/v1/apis", params={"tenant_id": other}, headers={"X-Tenant-Id": other})
     assert reply.json() == []
-    body = {"name": "x", "upstream": "backend", "tenant_id": other}
+    body = {"name": "x", "upstream": await backend(admin), "tenant_id": other}
     assert (await admin.post("/api/v1/apis", json=body)).status_code == 422
     for method, path in (("GET", ""), ("DELETE", ""), ("GET", "/endpoints")):
         assert (await admin.request(method, f"/api/v1/apis/{made['id']}{path}")).status_code == 404

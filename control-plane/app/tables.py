@@ -71,6 +71,10 @@ revocations = _t(
     "token_revocations", _id(), _c("tenant_id", Uuid), _c("kind"), _c("value"), _c("reason"),
     _ts("revoked_at"), _ts("expires_at"), _c("created_by"),
 )  # fmt: skip
+upstreams = _t(
+    "upstreams", _c("name"), _c("tenant_id", Uuid), _c("host"), _c("port", Integer), _c("created_by"),
+    _ts("created_at"),
+)  # fmt: skip
 members = _t(
     "operator_members", _id(), _c("tenant_id", Uuid), _c("email"), _c("subject"), _c("role"),
     _c("created_by"), _ts("created_at"),
@@ -92,6 +96,7 @@ events = _t(
     _c("reason_code"), _c("source_ip"), _c("principal_kind"), _c("principal_id"), _c("api_id", Uuid),
     _c("route"), _c("http_method"), _c("path"), _c("status_code", Integer), _c("policy_id", Uuid),
     _c("request_id"), _c("gateway_id"), _c("latency_us", BigInteger),
+    _c("principal_roles", ARRAY(Text)),
 )  # fmt: skip
 audit_logs = _t(
     "audit_logs", _id(), Column("seq", BigInteger, FetchedValue()), _c("tenant_id", Uuid), _ts("occurred_at"), _c("actor"), _c("action"),

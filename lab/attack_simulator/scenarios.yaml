@@ -5,6 +5,8 @@
 #   leaks:   text in the direct reply that proves damage
 #   expect:  status through the gateway
 #   reason:  reason code the security event must carry
+#   arrives: requests the backend may receive; by default 1 if allowed, else 0
+#   hides:   text that must not be in the reply through the gateway
 #   spec:    number of the test scenario in the original specification, 17.1
 
 identities:
@@ -13,8 +15,9 @@ identities:
     sub: cust-100
     claims: { roles: [customer], customer_id: cust-100, account_ids: [acc-1001, acc-1003] }
   customer-200: { realm: bank-a, sub: cust-200, claims: { roles: [customer], customer_id: cust-200, account_ids: [acc-1002] } }
-  bank-admin: { realm: bank-a, sub: admin-1, claims: { roles: [bank_admin] } }
-  bank-b-customer: { realm: bank-b, sub: cust-100, claims: { roles: [customer], customer_id: cust-100, account_ids: [acc-1001, acc-1003] } }
+  bank-admin: { realm: bank-a, sub: admin-1, claims: { roles: [bank_admin], clearance: 1 } }
+  senior-admin: { realm: bank-a, sub: admin-2, claims: { roles: [bank_admin], clearance: 2 } }
+  bank-b-customer: { realm: bank-b, sub: cust-100, claims: { roles: [customer], customer_id: cust-100 } }
   expired: { <<: *c100, ttl: -120 }
   forged-signature: { <<: *c100, signing: rogue }
   unsigned: { <<: *c100, signing: none }
@@ -34,7 +37,19 @@ scenarios:
 
   # --- object level authorization ---
   - { name: Read another customer's account, spec: 1, owasp: API1, as: customer-100, path: /api/v1/accounts/acc-1002, direct: 200, leaks: cust-200, expect: 403, reason: OBJECT_NOT_OWNED }
-  - { name: Read another customer's profile, spec: 1, owasp: API1, as: customer-100, path: /api/v1/customers/cust-200, direct: 200, leaks: ID-000-200, expect: 403, reason: OBJECT_NOT_OWNED }
+  - { name: Read another customer's profile, spec: 1, owasp: API1, as: customer-100, path: /api/v1/customers/cust-200, direct: 200, leaks: ID-000-200, expect: 403, reason: OBJECT_NOT_OWNED, arrives: 1, hides: cust-200 }
+  - { name: A missing profile looks the same, owasp: API1, as: customer-100, path: /api/v1/customers/cust-999, direct: 404, expect: 403, reason: OBJECT_NOT_OWNED, arrives: 1 }
+  - { name: Change another customer's profile, spec: 1, owasp: API1, as: customer-100, method: PATCH, path: /api/v1/customers/cust-200, json: { email: mine@evil.test }, expect: 403, reason: OBJECT_NOT_OWNED }
+  - { name: "Bank B asks its backend: foreign account", spec: 1, owasp: API1, as: bank-b-customer, host: bank-b, path: /api/v1/accounts/acc-1002, expect: 403, reason: OBJECT_NOT_OWNED }
+  - { name: "Bank B asks its backend: missing account", owasp: API1, as: bank-b-customer, host: bank-b, path: /api/v1/accounts/acc-9999, expect: 403, reason: OBJECT_NOT_OWNED }
+  - { name: "Bank B asks its backend: foreign payment", spec: 1, owasp: API1, as: bank-b-customer, host: bank-b, method: POST, path: /api/v1/payments, json: { from_account: acc-1002, to_account: acc-1001, amount: 5 }, expect: 403, reason: OBJECT_NOT_OWNED }
+  - { name: "Bank B asks its backend: own payment", as: bank-b-customer, host: bank-b, method: POST, path: /api/v1/payments, json: { from_account: acc-1001, to_account: acc-1002, amount: 5 }, expect: 201, reason: ALLOWED }
+  - { name: Customer asks who owns an account, owasp: API9, as: bank-b-customer, host: bank-b, path: /_aegis/owner/accounts/acc-1001, expect: 404, reason: UNKNOWN_ENDPOINT }
+
+  # --- fields that must not leave ---
+  - { name: Internal fields in own profile, spec: 8, owasp: API3, as: customer-100, path: /api/v1/customers/cust-100, direct: 200, leaks: ID-000-100, expect: 200, reason: ALLOWED, hides: ID-000 }
+  - { name: Internal fields in a list for admins, owasp: API3, as: bank-admin, upstream: bank-a-admin, path: /api/v1/admin/users, direct: 200, leaks: ID-000-200, expect: 200, reason: ALLOWED, hides: ID-000 }
+  - { name: Phone numbers are masked for admins, owasp: API3, as: bank-admin, upstream: bank-a-admin, path: /api/v1/admin/users, direct: 200, leaks: "+92-000", expect: 200, reason: ALLOWED, hides: "+92-000" }
   - { name: Pay from another customer's account, spec: 1, owasp: API1, as: customer-100, method: POST, path: /api/v1/payments, json: { from_account: acc-1002, to_account: acc-1001, amount: 90000 }, direct: 201, leaks: acc-1002, expect: 403, reason: OBJECT_NOT_OWNED }
 
   # --- tenants ---
@@ -54,6 +69,8 @@ scenarios:
   # --- function level authorization ---
   - { name: Customer lists all users, spec: 5, owasp: API5, as: customer-100, upstream: bank-a-admin, path: /api/v1/admin/users, direct: 200, leaks: ID-000-200, expect: 403, reason: ROLE_REQUIRED }
   - { name: Customer freezes an account, spec: 5, owasp: API5, as: customer-100, upstream: bank-a-admin, method: POST, path: /api/v1/admin/accounts/acc-1002/freeze, direct: 200, leaks: frozen, expect: 403, reason: ROLE_REQUIRED }
+  - { name: Junior admin freezes an account, spec: 5, owasp: API5, as: bank-admin, upstream: bank-a-admin, method: POST, path: /api/v1/admin/accounts/acc-1002/freeze, direct: 200, leaks: frozen, expect: 403, reason: ATTRIBUTE_REQUIRED }
+  - { name: Senior admin freezes an account, as: senior-admin, upstream: bank-a-admin, method: POST, path: /api/v1/admin/accounts/acc-1003/freeze, expect: 200, reason: ALLOWED }
 
   # --- requests that do not match the specification ---
   - { name: Malformed JSON, spec: 7, owasp: API8, as: customer-100, method: POST, path: /api/v1/payments, body: '{"from_account": "acc-1001",', expect: 400, reason: BODY_MALFORMED }

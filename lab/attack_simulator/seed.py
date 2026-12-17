@@ -3,12 +3,13 @@
 from lab.attack_simulator.world import GATEWAY, ISSUER, SPECS, http, identity, operator, tenants, wait_until
 
 
-def allow(path, methods, roles=(), bind=(), public=False):
+def allow(path, methods, roles=(), bind=(), public=False, when=()):
     return {
         "type": "authorization",
         "match": {"path": path, "methods": methods},
         "roles": list(roles),
         "bind": list(bind),
+        "when": list(when),
         "public": public,
     }
 
@@ -25,17 +26,38 @@ def limit(path, methods, requests, seconds):
 ACCOUNT, CUSTOMER = "/api/v1/accounts/{account_id}", "/api/v1/customers/{customer_id}"
 OWN_ACCOUNT = {"param": "account_id", "claim": "account_ids"}
 OWN_PROFILE = {"param": "customer_id", "claim": "customer_id"}
+REPLY_IS_OWN_PROFILE = {"response": "id", "claim": "customer_id"}
 FROM_OWN_ACCOUNT = {"body": "from_account", "claim": "account_ids"}
 
 POLICIES = {
     "Branches are public": allow("/api/v1/branches", ["GET"], public=True),
     "Customers read their own accounts": allow(ACCOUNT, ["GET"], ["customer"], [OWN_ACCOUNT]),
     "Reporting reads any account": allow(ACCOUNT, ["GET"], ["reporting"]),
-    "Customers manage their own profile": allow(CUSTOMER, ["GET", "PATCH"], ["customer"], [OWN_PROFILE]),
+    "Customers read their own profile": allow(CUSTOMER, ["GET"], ["customer"], [REPLY_IS_OWN_PROFILE]),
+    "Customers change their own profile": allow(CUSTOMER, ["PATCH"], ["customer"], [OWN_PROFILE]),
     "Customers pay from own accounts": allow("/api/v1/payments", ["POST"], ["customer"], [FROM_OWN_ACCOUNT]),
     "Customers test webhooks": allow("/api/v1/webhooks/test", ["POST"], ["customer"]),
     "Customers read reports": allow("/api/v1/reports/{report_id}", ["GET"], ["customer"]),
-    "Admins only": allow("/api/v1/admin/*", [], ["bank_admin"]),
+    "Admins list users": allow("/api/v1/admin/users", ["GET"], ["bank_admin"]),
+    "Senior admins freeze accounts": allow(
+        "/api/v1/admin/accounts/{account_id}/freeze",
+        ["POST"],
+        ["bank_admin"],
+        when=[{"claim": "clearance", "at_least": 2}],
+    ),
+    "Internal fields stay inside": {
+        "type": "response",
+        "match": {"path": "/*"},
+        "fields": ["national_id", "internal_score"],
+        "action": "remove",
+    },
+    "Only customers see phone numbers": {
+        "type": "response",
+        "match": {"path": "/*"},
+        "fields": ["phone"],
+        "action": "mask",
+        "unless_roles": ["customer"],
+    },
     "Payment limit": limit("/api/v1/payments", ["POST"], 10, 60),
     "Account read limit": limit(ACCOUNT, ["GET"], 1200, 60),
     "Blocked network": {
@@ -45,6 +67,30 @@ POLICIES = {
         "cidrs": ["203.0.113.0/24"],
     },
 }
+
+
+# Bank B keeps account lists out of its tokens, so its backend is asked.
+ASK_BANK = {"owner_of": "accounts", "claim": "customer_id"}
+BANK_B = {
+    "Customers read their own accounts": allow(
+        ACCOUNT, ["GET"], ["customer"], [{"param": "account_id", **ASK_BANK}]
+    ),
+    "Customers pay from own accounts": allow(
+        "/api/v1/payments", ["POST"], ["customer"], [{"body": "from_account", **ASK_BANK}]
+    ),
+}
+
+
+def activate(admin, second, name: str, definition: dict, reason: str) -> None:
+    body = {"name": name, "definition": definition, "reason": reason}
+    policy = admin.post("/policies", json=body).raise_for_status().json()
+    approve(second, policy["id"], policy["proposed"])
+    admin.post(f"/policies/{policy['id']}/versions/1/activate").raise_for_status()
+
+
+def backend(platform, slug: str, name: str, host: str, port: int = 8000) -> None:
+    body = {"tenant_id": tenants()[slug], "name": name, "host": host, "port": port}
+    platform.post("/platform/upstreams", json=body).raise_for_status()
 
 
 def approve(who, policy_id: str, version: dict) -> None:
@@ -71,6 +117,7 @@ def tenant(slug: str) -> None:
         return
     admin, second = operator(f"{slug}-admin"), operator(f"{slug}-reviewer")  # changes need two people
     for part in ("customer", "admin"):
+        backend(platform, slug, f"{slug}-{part}", f"{slug}-{part}")
         body = {
             "name": f"{part}-api",
             "upstream": f"{slug}-{part}",
@@ -81,18 +128,16 @@ def tenant(slug: str) -> None:
         document = (SPECS / f"{part}.yaml").read_bytes()
         result = admin.post(f"/apis/{api['id']}/import-openapi", content=document).raise_for_status().json()
         print(f"{slug}: {part}-api registered with {result['endpoints']} endpoints")
-    for name, definition in POLICIES.items():
-        body = {"name": name, "definition": definition, "reason": "Initial setup of the lab"}
-        policy = admin.post("/policies", json=body).raise_for_status().json()
-        approve(second, policy["id"], policy["proposed"])
-        admin.post(f"/policies/{policy['id']}/versions/1/activate").raise_for_status()
-    print(f"{slug}: {len(POLICIES)} policies active")
+    wanted = POLICIES | (BANK_B if slug == "bank-b" else {})
+    for name, definition in wanted.items():
+        activate(admin, second, name, definition, "Initial setup of the lab")
+    print(f"{slug}: {len(wanted)} policies active")
 
 
-def ready(slug: str, who: str) -> bool:
+def ready(slug: str, who: str, path: str = "accounts/acc-1001") -> bool:
     headers = {"Host": f"{slug}.lab.test", **identity(who)}
     # Several in a row, so both gateway replicas have loaded the policies.
-    url = f"{GATEWAY}/api/v1/accounts/acc-1001"
+    url = f"{GATEWAY}/api/v1/{path}"
     return all(http.get(url, headers=headers).status_code == 200 for _ in range(12))
 
 
@@ -101,5 +146,6 @@ def main() -> None:
     for slug in ("bank-a", "bank-b"):
         tenant(slug)
     wait_until(lambda: ready("bank-a", "customer-100"), what="gateway to enforce bank-a")
+    wait_until(lambda: ready("bank-a", "bank-admin", "admin/users"), what="the admin API of bank-a")
     wait_until(lambda: ready("bank-b", "bank-b-customer"), what="gateway to enforce bank-b")
     print("ready")

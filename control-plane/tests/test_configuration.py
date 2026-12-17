@@ -8,13 +8,13 @@ from app import bundle
 from app.bundle import build
 from app.config import settings
 
-from tests.conftest import ALLOW, SPEC, as_role, client
+from tests.conftest import ALLOW, SPEC, as_role, backend, client, new_tenant
 
 B = "/api/v1"
 
 
 async def register(admin, spec=SPEC, name="items"):
-    api = (await admin.post(f"{B}/apis", json={"name": name, "upstream": "backend"})).json()
+    api = (await admin.post(f"{B}/apis", json={"name": name, "upstream": await backend(admin)})).json()
     return api, await admin.post(f"{B}/apis/{api['id']}/import-openapi", content=json.dumps(spec))
 
 
@@ -39,6 +39,24 @@ async def activate(admin, reviewer, definition):
 async def test_unknown_upstream_is_refused(admin):
     for upstream in ("postgres", "http://169.254.169.254", "localhost"):
         assert (await admin.post(f"{B}/apis", json={"name": "x", "upstream": upstream})).status_code == 422
+
+
+async def test_upstreams_belong_to_one_tenant(admin, tenant):
+    async with as_role("security_admin", await new_tenant()) as other:
+        theirs = await backend(other)
+    assert (await admin.post(f"{B}/apis", json={"name": "x", "upstream": theirs})).status_code == 422
+    assert theirs not in (await admin.get(f"{B}/upstreams")).text
+    api, _ = await register(admin)
+    body = {"name": "items", "upstream": theirs}
+    assert (await admin.put(f"{B}/apis/{api['id']}", json=body)).status_code == 422
+    async with as_role("super_admin") as c:
+        again = {"tenant_id": tenant, "name": theirs, "host": "other.test", "port": 80}
+        assert (await c.post(f"{B}/platform/upstreams", json=again)).status_code == 409
+        for bad in ({"host": "a b"}, {"host": "http://x"}, {"port": 0}, {"name": "../x"}):
+            assert (await c.post(f"{B}/platform/upstreams", json={**again, **bad})).status_code == 422, bad
+        mine = await backend(admin)
+        assert (await c.delete(f"{B}/platform/upstreams/{mine}")).status_code == 409  # in use
+        assert (await c.delete(f"{B}/platform/upstreams/{theirs}")).status_code == 204
 
 
 async def test_import_versions(admin):
@@ -73,7 +91,7 @@ def changed(**changes) -> str:
     }.values(),
 )  # fmt: skip
 async def test_bad_documents(admin, document, status):
-    api = (await admin.post(f"{B}/apis", json={"name": "x", "upstream": "backend"})).json()
+    api = (await admin.post(f"{B}/apis", json={"name": "x", "upstream": await backend(admin)})).json()
     reply = await admin.post(f"{B}/apis/{api['id']}/import-openapi", content=document)
     assert reply.status_code == status, reply.text
 
@@ -177,7 +195,7 @@ async def test_secrets_are_shown_once_and_changes_are_audited(admin):
 
 
 async def test_conflicts_reveal_nothing(admin):
-    body = {"name": "same", "upstream": "backend"}
+    body = {"name": "same", "upstream": await backend(admin)}
     await admin.post(f"{B}/apis", json=body)
     reply = await admin.post(f"{B}/apis", json=body)
     assert reply.status_code == 409 and reply.json() == {"detail": "Conflicts with an existing record"}

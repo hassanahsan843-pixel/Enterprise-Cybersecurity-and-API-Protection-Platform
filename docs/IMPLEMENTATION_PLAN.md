@@ -698,7 +698,7 @@ Delivered in three parts, because together they are too large to review:
 |---|---|---|
 | G2a | 6 (without dry run), 7, 8, 10, and the signed backend assertion | Complete |
 | G2b | 1–4 and the break-glass action | Complete |
-| G2c | 5, 9 and policy dry run | Next |
+| G2c | 5, 9 and policy dry run | Complete |
 
 Revocations travel in the signed bundle instead of Redis; see [ADR 0006](adr/0006-signed-policy-bundles.md). Roles and tenants live in our database instead of Keycloak; see [ADR 0007](adr/0007-operator-login.md).
 

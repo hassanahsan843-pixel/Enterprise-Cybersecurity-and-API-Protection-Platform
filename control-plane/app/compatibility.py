@@ -85,5 +85,11 @@ async def check(c, activating=None) -> None:
                     raise HTTPException(
                         422, f"Policy '{policy['name']}': {path} has no parameter '{bind['param']}'"
                     )
+                if bind.get("response") and method != "GET":
+                    # Anything else would already have changed data.
+                    raise HTTPException(
+                        422,
+                        f"Policy '{policy['name']}': {method} {path}: only GET can be checked by its reply",
+                    )
                 if bind["body"] and not body:
                     raise HTTPException(422, f"Policy '{policy['name']}': {method} {path} has no body")

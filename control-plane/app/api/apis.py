@@ -7,20 +7,20 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy import delete, func, insert, select, update
 
 from app import compatibility, openapi_import
-from app.config import settings
 from app.db import tenant_tx
 from app.models import ApiIn
 from app.security import Operator, audit, require
-from app.tables import apis, endpoints, specifications
+from app.tables import apis, endpoints, specifications, upstreams
 
 router = APIRouter(prefix="/apis", tags=["apis"])
 Reader = Annotated[Operator, Depends(require("apis:read"))]
 Writer = Annotated[Operator, Depends(require("apis:write"))]
 
 
-def known_upstream(body: ApiIn) -> None:
-    if body.upstream not in settings.upstreams:
-        raise HTTPException(422, "Unknown upstream. The platform operator must configure it first")
+async def known_upstream(c, body: ApiIn) -> None:
+    # The database enforces this too. Here it gets a helpful message.
+    if not (await c.execute(select(upstreams.c.name).where(upstreams.c.name == body.upstream))).first():
+        raise HTTPException(422, "Unknown upstream. The platform must register it for your tenant first")
 
 
 async def fetch(c, api_id: UUID):
@@ -32,8 +32,8 @@ async def fetch(c, api_id: UUID):
 
 @router.post("", status_code=201)
 async def create_api(body: ApiIn, op: Writer):
-    known_upstream(body)
     async with tenant_tx(op.tenant_id) as c:
+        await known_upstream(c, body)
         row = (
             (
                 await c.execute(
@@ -61,8 +61,8 @@ async def get_api(api_id: UUID, op: Reader):
 
 @router.put("/{api_id}")
 async def update_api(api_id: UUID, body: ApiIn, op: Writer):
-    known_upstream(body)
     async with tenant_tx(op.tenant_id) as c:
+        await known_upstream(c, body)
         before = await fetch(c, api_id)
         row = (
             await c.execute(update(apis).where(apis.c.id == api_id).values(**body.model_dump(), updated_at=func.now()).returning(apis))

@@ -11,6 +11,9 @@ import (
 	"time"
 
 	"github.com/getkin/kin-openapi/openapi3"
+	"github.com/open-policy-agent/opa/v1/ast"
+
+	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/authz"
 )
 
 const (
@@ -22,9 +25,11 @@ const (
 type Snapshot struct {
 	Seq     int64
 	Version string
-	tenants map[string]*Tenant // by ID
-	hosts   map[string]*Tenant
-	issuers map[string]*Tenant
+	// Upstreams of all tenants. Names are unique across the platform.
+	Upstreams []Upstream
+	tenants   map[string]*Tenant // by ID
+	hosts     map[string]*Tenant
+	issuers   map[string]*Tenant
 }
 
 type Tenant struct {
@@ -46,6 +51,11 @@ type Route struct {
 	Grants []Grant
 	Limits []Limit
 	IPs    []IPRule
+	Masks  []Mask
+	// Authz is the grants in the form the authorization policy reads.
+	Authz ast.Value
+	// ChecksReply is set when a grant depends on the backend's reply.
+	ChecksReply bool
 
 	names []string // template segments
 }
@@ -53,8 +63,16 @@ type Route struct {
 type Grant struct {
 	PolicyID string
 	Public   bool
-	Roles    []string
-	Bind     []Bind
+	rule     map[string]any
+}
+
+// Mask hides properties of a JSON reply, at any depth.
+type Mask struct {
+	PolicyID string
+	Monitor  bool
+	Remove   bool
+	Fields   map[string]bool
+	Unless   []string // roles that may see them
 }
 
 type Limit struct {
@@ -110,6 +128,7 @@ func Compile(b *Bundle, prev *Snapshot) (*Snapshot, error) {
 			t = &old
 		}
 		s.tenants[t.ID] = t
+		s.Upstreams = append(s.Upstreams, t.spec.Upstreams...)
 		for _, h := range t.spec.Hosts {
 			s.hosts[strings.ToLower(h)] = t
 		}
@@ -125,6 +144,10 @@ func compileTenant(spec TenantSpec) (*Tenant, error) {
 	t.setIdentities(spec)
 	var routes []*Route
 	for _, api := range spec.APIs {
+		// A tenant must not send its users to another tenant's backend.
+		if !slices.ContainsFunc(spec.Upstreams, func(u Upstream) bool { return u.Name == api.Upstream }) {
+			return nil, fmt.Errorf("api %s: upstream %q does not belong to this tenant", api.Name, api.Upstream)
+		}
 		r, err := compileAPI(api)
 		if err != nil {
 			return nil, fmt.Errorf("api %s: %w", api.Name, err)
@@ -137,6 +160,14 @@ func compileTenant(spec TenantSpec) (*Tenant, error) {
 		}
 	}
 	for _, r := range routes {
+		rules := []map[string]any{}
+		for _, g := range r.Grants {
+			rules = append(rules, g.rule)
+		}
+		var err error
+		if r.Authz, err = authz.Compile(rules); err != nil {
+			return nil, err
+		}
 		if err := t.root.insert(r); err != nil {
 			return nil, err
 		}
@@ -253,21 +284,41 @@ func attach(p PolicySpec, routes []*Route) error {
 		if !d.Public && len(d.Roles) == 0 {
 			return errors.New("authorization needs roles or public")
 		}
+		rule, err := d.grant()
+		if err != nil {
+			return err
+		}
 		apply = func(r *Route) error {
 			for _, b := range d.Bind {
-				if b.Claim == "" || (b.Param == "") == (b.Body == "") {
-					return errors.New("bind needs a claim and exactly one of param or body")
-				}
 				if b.Param != "" && !slices.Contains(r.names, "{"+b.Param+"}") {
 					return fmt.Errorf("%s has no path parameter %q", r.Template, b.Param)
 				}
 				if b.Body != "" && r.BodySchema == nil {
 					return fmt.Errorf("%s has no body", r.Template)
 				}
+				if b.Response != "" {
+					// Anything else would already have changed data.
+					if r.Method != "GET" {
+						return fmt.Errorf("%s %s: only GET can be checked by its reply", r.Method, r.Template)
+					}
+					r.ChecksReply = true
+				}
 			}
-			r.Grants = append(r.Grants, Grant{PolicyID: p.ID, Public: d.Public, Roles: d.Roles, Bind: d.Bind})
+			r.Grants = append(r.Grants, Grant{PolicyID: p.ID, Public: d.Public, rule: rule})
 			return nil
 		}
+	case "response":
+		if d.Action != "mask" && d.Action != "remove" {
+			return fmt.Errorf("unknown action %q", d.Action)
+		}
+		mask := Mask{PolicyID: p.ID, Monitor: monitor, Remove: d.Action == "remove", Unless: d.UnlessRoles, Fields: map[string]bool{}}
+		for _, f := range d.Fields {
+			mask.Fields[strings.ToLower(f)] = true
+		}
+		if len(mask.Fields) == 0 {
+			return errors.New("response policy needs fields")
+		}
+		apply = func(r *Route) error { r.Masks = append(r.Masks, mask); return nil }
 	case "rate_limit":
 		if d.Requests < 1 || d.WindowSeconds < 1 {
 			return errors.New("rate limit needs requests and window_seconds")
@@ -382,4 +433,48 @@ func (t *Tenant) Match(method string, segs []string) (r *Route, params map[strin
 		}
 	}
 	return r, params, true
+}
+
+// grant writes only what was given, because the policy tests for presence.
+func (d Definition) grant() (map[string]any, error) {
+	g := map[string]any{"public": d.Public, "roles": d.Roles}
+	var when, bind []map[string]any
+	for _, c := range d.When {
+		if c.Claim == "" || (len(c.OneOf) == 0) == (c.AtLeast == nil) {
+			return nil, errors.New("a condition needs a claim and exactly one of one_of or at_least")
+		}
+		if c.AtLeast != nil {
+			when = append(when, map[string]any{"claim": c.Claim, "at_least": *c.AtLeast})
+		} else {
+			when = append(when, map[string]any{"claim": c.Claim, "one_of": c.OneOf})
+		}
+	}
+	for _, b := range d.Bind {
+		out := map[string]any{"claim": b.Claim}
+		for name, v := range map[string]string{"param": b.Param, "body": b.Body, "response": b.Response} {
+			if v != "" {
+				out[name] = v
+			}
+		}
+		if b.Claim == "" || len(out) != 2 {
+			return nil, errors.New("bind needs a claim and exactly one of param, body or response")
+		}
+		if b.OwnerOf != "" {
+			if b.Response != "" {
+				return nil, errors.New("owner_of needs param or body")
+			}
+			out["owner_of"] = b.OwnerOf
+		}
+		bind = append(bind, out)
+	}
+	if d.Public && len(when)+len(bind) > 0 {
+		return nil, errors.New("a public policy has no identity to check")
+	}
+	if when != nil {
+		g["when"] = when
+	}
+	if bind != nil {
+		g["bind"] = bind
+	}
+	return g, nil
 }

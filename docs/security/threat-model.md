@@ -25,11 +25,11 @@ Anonymous internet client; authenticated customer; malicious or careless tenant 
 | T07 | Disclosure | Tenant context leaks through pooled connections | Transaction-local setting, forced RLS | Proven |
 | T08 | Disclosure | RLS bypass through partitions or views | No partition grants, invoker views | Proven |
 | T09 | Spoofing | Stolen or revoked token reused | Short lifetime, revocation list in the signed bundle | Proven |
-| T10 | Elevation | BOLA across customers | Three object modes, plus backend checks | Claim binding proven; ownership lookup and policy engine planned (G2c) |
+| T10 | Elevation | BOLA across customers | Three object modes, plus backend checks | Proven: token claim, ownership lookup and reply check |
 | T11 | Tampering | Forged or replayed old policy bundle | Signature, increasing number, signed freshness | Proven |
 | T12 | Elevation | Administrator approves their own policy | Two-person rule in the database | Proven, including login with a second factor; that two accounts are two people is checked by the platform administrator |
 | T13 | Repudiation | Audit history altered | Append-only, hash chain, external copy | Chain proven; external copy planned (G6) |
-| T14 | Disclosure | SSRF through upstreams, OpenAPI `$ref`, scanner, webhooks | Address checks after DNS, allowlists | Proven for upstreams and `$ref`; request schemas refuse unlisted webhook targets; egress control G3, scanner G4 |
+| T14 | Disclosure | SSRF through upstreams, OpenAPI `$ref`, scanner, webhooks | Address checks after DNS, allowlists | Proven for upstreams, including DNS changes, and for `$ref`; request schemas refuse unlisted webhook targets; egress control G3, scanner G4 |
 | T15 | Tampering | Stored XSS or spreadsheet formulas in event data | Escaping, CSP, safe exports | Planned (G6) |
 | T16 | Denial | Attacker locks out a victim using failures in their name | Risk attaches to source; step-up for accounts | Planned (G3) |
 | T17 | Tampering | Baseline poisoning | Slow updates, absolute limits, peers | Planned (G3) |
@@ -41,6 +41,9 @@ Anonymous internet client; authenticated customer; malicious or careless tenant 
 | T23 | Elevation | Scanner aimed at third parties | Ownership proof, network allowlist | Planned (G4) |
 | T24 | Denial | One event the database refuses blocks all later events | Split the batch, drop only that event, count it | Proven |
 | T25 | Elevation | A broken policy freezes credential revocations | Identities update even when policies do not compile | Proven |
+| T26 | Disclosure | A tenant registers another tenant's backend | Backends belong to one tenant, by foreign key | Proven |
+| T27 | Disclosure | A reused address sends requests to the wrong backend | Addresses refreshed within seconds; assertion names the backend | Reduced; TLS with verified names planned (G7) |
+| T28 | Disclosure | Replies expose internal fields | Fields removed or masked; unreadable replies refused | Proven |
 
 ## Accepted limits
 

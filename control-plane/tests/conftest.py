@@ -85,8 +85,16 @@ async def new_tenant() -> str:
     body = {"slug": slug, "name": slug, "hosts": [f"{slug}.test"], "issuers": [issuer]}
     async with as_role("super_admin") as c:
         reply = await c.post("/api/v1/tenants", json=body)
-    assert reply.status_code == 201, reply.text
-    return reply.json()["id"]
+        assert reply.status_code == 201, reply.text
+        tenant = reply.json()["id"]
+        backend = {"tenant_id": tenant, "name": f"{slug}-backend", "host": "backend.test", "port": 8000}
+        assert (await c.post("/api/v1/platform/upstreams", json=backend)).status_code == 201
+    return tenant
+
+
+async def backend(c) -> str:
+    """The name of the tenant's backend."""
+    return (await c.get("/api/v1/upstreams")).json()[0]["name"]
 
 
 @pytest.fixture

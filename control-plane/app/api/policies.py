@@ -5,11 +5,12 @@ from datetime import timedelta
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, insert, select, update
 
 from app import compatibility
 from app.db import tenant_tx
+from app.dry_run import compare
 from app.models import DecisionIn, OverrideIn, PolicyIn, RollbackIn, VersionIn
 from app.security import Operator, audit, require
 from app.tables import approvals, overrides, policies, versions
@@ -130,6 +131,16 @@ async def activate(policy_id: UUID, version: int, op: Activator):
             c, op, "policy.activate", "policy", policy_id, version=version, content_hash=row["content_hash"]
         )
         return await first(c, OVERVIEW.where(policies.c.id == policy_id))
+
+
+@router.post("/{policy_id}/versions/{version}/dry-run")
+async def dry_run(policy_id: UUID, version: int, op: Writer, hours: Annotated[int, Query(ge=1, le=168)] = 24):
+    """Compare this version with what is in force, using recent requests. Those
+    that depend on a token or body, which are never recorded, count as unknown."""
+    async with tenant_tx(op.tenant_id) as c:
+        wanted = (versions.c.policy_id == policy_id) & (versions.c.version == version)
+        row = await first(c, select(versions).where(wanted))
+        return await compare(c, op.tenant_id, policy_id, row, hours)
 
 
 def running(policy_id: UUID):

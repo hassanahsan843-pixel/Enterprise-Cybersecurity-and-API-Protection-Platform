@@ -20,6 +20,7 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/auth"
+	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/authz"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/normalize"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/policy"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/ratelimit"
@@ -43,6 +44,7 @@ var verdicts = map[string]Verdict{
 	"METHOD_NOT_ALLOWED":       {405, "UNKNOWN_ENDPOINT", "LOW"},
 	"AMBIGUOUS_PATH":           {400, "PROTOCOL_VIOLATION", "HIGH"},
 	"FLOOD":                    {429, "RATE_LIMIT_EXCEEDED", "MEDIUM"},
+	"POLICY_ERROR":             {500, "GATEWAY_ERROR", "CRITICAL"},
 	"IP_BLOCKED":               {403, "POLICY_BLOCK", "MEDIUM"},
 	"CREDENTIALS_MISSING":      {401, "AUTHENTICATION_FAILURE", "LOW"},
 	"CREDENTIALS_AMBIGUOUS":    {400, "AUTHENTICATION_FAILURE", "MEDIUM"},
@@ -60,6 +62,12 @@ var verdicts = map[string]Verdict{
 	"KEYS_UNAVAILABLE":         {503, "GATEWAY_ERROR", "HIGH"},
 	"NO_POLICY":                {403, "AUTHORIZATION_FAILURE", "MEDIUM"},
 	"ROLE_REQUIRED":            {403, "AUTHORIZATION_FAILURE", "HIGH"},
+	"ATTRIBUTE_REQUIRED":       {403, "AUTHORIZATION_FAILURE", "HIGH"},
+	"OWNER_UNAVAILABLE":        {503, "GATEWAY_ERROR", "HIGH"},
+	"RESPONSE_TOO_LARGE":       {502, "GATEWAY_ERROR", "HIGH"},
+	"RESPONSE_INCOMPLETE":      {502, "GATEWAY_ERROR", "MEDIUM"},
+	"RESPONSE_UNREADABLE":      {502, "GATEWAY_ERROR", "HIGH"},
+	"FIELD_EXPOSED":            {200, "POLICY_BLOCK", "MEDIUM"},
 	"OBJECT_NOT_OWNED":         {403, "AUTHORIZATION_FAILURE", "HIGH"},
 	"RATE_LIMITED":             {429, "RATE_LIMIT_EXCEEDED", "MEDIUM"},
 	"LIMITER_UNAVAILABLE":      {503, "GATEWAY_ERROR", "HIGH"},
@@ -91,8 +99,14 @@ type Limiter interface {
 	AllowLocal(key string, limit int, window time.Duration) time.Duration
 }
 
+// Owners finds out who owns an object. An empty owner means there is none.
+type Owners interface {
+	Owner(ctx context.Context, t *policy.Tenant, r *policy.Route, resource, id string) (string, error)
+}
+
 type Engine struct {
 	Snapshot func() *policy.Snapshot
+	Owners   Owners
 	// Stale reports that the policies could not be confirmed for too long.
 	Stale    func() bool
 	Verifier *auth.Verifier
@@ -117,7 +131,10 @@ type Request struct {
 	PolicyID   string        // policy that decided
 	RetryAfter time.Duration // for 429
 	Monitored  []Monitored   // rules that matched in monitor mode
-	pending    []policy.Grant
+	params     map[string]string
+	body       map[string]string // nil until it is read
+	owners     map[authz.Lookup]string
+	verify     bool // the reply decides
 }
 
 type Monitored struct{ Reason, PolicyID string }
@@ -168,7 +185,9 @@ func (e *Engine) Headers(ctx context.Context, r *Request) (reason string, needBo
 	if reason := e.authenticate(ctx, snap, r); reason != "" {
 		return reason, false
 	}
-	if reason := r.authorize(params); reason != "" {
+	r.params = params
+	first, reason := r.decide(ctx, nil)
+	if reason != "" {
 		return reason, false
 	}
 	if reason := e.limit(ctx, r); reason != "" {
@@ -177,7 +196,14 @@ func (e *Engine) Headers(ctx context.Context, r *Request) (reason string, needBo
 	if reason := validateParams(ctx, r, params, query); reason != "" {
 		return reason, false
 	}
-	return r.checkBodyHeaders()
+	if reason, needBody = r.checkBodyHeaders(); reason != allowed || needBody {
+		return reason, needBody
+	}
+	if first.Outcome == "allow" {
+		return allowed, false
+	}
+	r.body = map[string]string{} // there is none, which is now certain
+	return e.settle(ctx, r), false
 }
 
 func (e *Engine) authenticate(ctx context.Context, snap *policy.Snapshot, r *Request) string {
@@ -210,56 +236,6 @@ func (e *Engine) authenticate(ctx context.Context, snap *policy.Snapshot, r *Req
 		return "KEYS_UNAVAILABLE"
 	}
 	return "TOKEN_INVALID"
-}
-
-// authorize allows the request only if some grant covers it. Grants that
-// depend on the body are kept for later; nothing is forwarded until then.
-func (r *Request) authorize(params map[string]string) string {
-	if len(r.Route.Grants) == 0 {
-		return "NO_POLICY"
-	}
-	reason := "ROLE_REQUIRED"
-	for _, g := range r.Route.Grants {
-		if !g.Public && (r.Principal == nil || !slices.ContainsFunc(g.Roles, func(role string) bool {
-			return slices.Contains(r.Principal.Roles, role)
-		})) {
-			continue
-		}
-		owned, needsBody := true, false
-		for _, b := range g.Bind {
-			if b.Body != "" {
-				needsBody = true
-			} else if !r.owns(b.Claim, params[b.Param]) {
-				owned = false
-			}
-		}
-		if !owned {
-			reason, r.PolicyID = "OBJECT_NOT_OWNED", g.PolicyID
-			continue
-		}
-		if !needsBody {
-			r.PolicyID, r.pending = g.PolicyID, nil
-			return ""
-		}
-		r.pending = append(r.pending, g)
-	}
-	if len(r.pending) > 0 {
-		return ""
-	}
-	return reason
-}
-
-func (r *Request) owns(claim, value string) bool {
-	if r.Principal == nil || value == "" {
-		return false
-	}
-	switch c := r.Principal.Claims[claim].(type) {
-	case string:
-		return c == value
-	case []any:
-		return slices.Contains(c, any(value))
-	}
-	return false
 }
 
 func (e *Engine) limit(ctx context.Context, r *Request) string {
@@ -331,7 +307,7 @@ func validateParams(ctx context.Context, r *Request, params map[string]string, r
 
 func (r *Request) checkBodyHeaders() (string, bool) {
 	if !r.HasBody {
-		if r.Route.BodyRequired || len(r.pending) > 0 {
+		if r.Route.BodyRequired {
 			return "BODY_MISSING", false
 		}
 		return allowed, false
@@ -359,7 +335,7 @@ func (r *Request) checkBodyHeaders() (string, bool) {
 func utf8Charset(s string) bool { return s == "" || strings.EqualFold(s, "utf-8") }
 
 // Body finishes the decision for a request whose body was held back.
-func (e *Engine) Body(r *Request, body []byte) string {
+func (e *Engine) Body(ctx context.Context, r *Request, body []byte) string {
 	if len(body) > MaxBody {
 		return "BODY_TOO_LARGE"
 	}
@@ -374,24 +350,20 @@ func (e *Engine) Body(r *Request, body []byte) string {
 		}
 		return "BODY_SCHEMA_INVALID"
 	}
-	if len(r.pending) == 0 {
-		return allowed
-	}
+	r.body = topLevel(v)
+	return e.settle(ctx, r)
+}
+
+// topLevel returns the plain properties of an object, as text.
+func topLevel(v any) map[string]string {
+	out := map[string]string{}
 	obj, _ := v.(map[string]any)
-	for _, g := range r.pending {
-		ok := true
-		for _, b := range g.Bind {
-			if b.Body != "" && !r.owns(b.Claim, text(obj[b.Body])) {
-				ok = false
-			}
-		}
-		if ok {
-			r.PolicyID = g.PolicyID
-			return allowed
+	for name, value := range obj {
+		if s := text(value); s != "" {
+			out[name] = s
 		}
 	}
-	r.PolicyID = r.pending[0].PolicyID
-	return "OBJECT_NOT_OWNED"
+	return out
 }
 
 func text(v any) string {

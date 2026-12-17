@@ -36,6 +36,11 @@ async def approved_by_gateway(request: Request) -> None:
         path += f"?{query}"
     if claims["req"] != hashlib.sha256(f"{request.method} {path}".encode("latin-1")).hexdigest():
         raise HTTPException(401)
+    # Only the gateway itself may ask who owns something. The approval of a
+    # customer's request never carries this purpose.
+    asking = request.url.path.startswith("/_aegis/")
+    if asking != (claims.get("purpose") == "owner-lookup"):
+        raise HTTPException(401)
     now = time.time()
     for old in [k for k, expires in used.items() if expires < now]:
         del used[old]

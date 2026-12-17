@@ -66,7 +66,8 @@ type world struct {
 func (w *world) tenant(id, policies string) policy.TenantSpec {
 	s := policy.TenantSpec{
 		ID: id, Slug: id, Hosts: []string{id + ".test"},
-		Issuers: []policy.Issuer{{Issuer: w.issuer + "/" + id, Audience: "api", JWKSURL: w.issuer}},
+		Issuers:   []policy.Issuer{{Issuer: w.issuer + "/" + id, Audience: "api", JWKSURL: w.issuer}},
+		Upstreams: []policy.Upstream{{Name: id + "-bank", Host: id, Port: 80}},
 		APIs: []policy.APISpec{{ID: id + "-api", Name: "bank", Upstream: id + "-bank", Document: json.RawMessage(document),
 			Classes: map[string]string{"POST /pay": "critical"}}},
 		Credentials: []policy.Credential{{ID: "cred", KeyID: "k1", SecretHash: auth.HashKey(w.pepper, apiKey("k1", "right")), Roles: []string{"auditor"}}},
@@ -136,7 +137,7 @@ func (w *world) do(method, path, body string, headers ...string) (string, *Reque
 	}
 	reason, needBody := w.engine.Headers(context.Background(), r)
 	if needBody {
-		reason = w.engine.Body(r, []byte(body))
+		reason = w.engine.Body(context.Background(), r, []byte(body))
 	}
 	return reason, r
 }
