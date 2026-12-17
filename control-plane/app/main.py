@@ -7,7 +7,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
-from app import bundle, inventory
+from app import bundle, inventory, scan_jobs
 from app.api import (
     alerts,
     apis,
@@ -18,6 +18,7 @@ from app.api import (
     policies,
     revocations,
     rules,
+    scans,
     tenants,
     upstreams,
 )
@@ -90,6 +91,7 @@ for module in (
     policies,
     revocations,
     rules,
+    scans,
     tenants,
     upstreams,
 ):
@@ -97,3 +99,4 @@ for module in (
 app.include_router(v1)
 app.include_router(bundle.router)
 app.include_router(inventory.router)
+app.include_router(scan_jobs.router)

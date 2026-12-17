@@ -5,7 +5,6 @@ separate worker asks the backend whether there is something (ADR 0013).
 """
 
 import asyncio
-import hmac
 import logging
 import re
 from datetime import UTC, datetime, timedelta
@@ -17,10 +16,10 @@ from sqlalchemy.dialects.postgresql import insert as upsert
 from sqlalchemy.exc import DBAPIError
 
 from app import posture
-from app.config import settings
 from app.db import platform_tx, tenant_tx
 from app.in_force import IN_FORCE
 from app.models import ScanResult
+from app.scanning import only_scanner, switched_on
 from app.tables import (
     alerts,
     apis,
@@ -191,15 +190,12 @@ async def run() -> None:
         await asyncio.sleep(5)
 
 
-def _only_scanner(authorization: str) -> None:
-    if not hmac.compare_digest(authorization.encode(), f"Bearer {settings.scanner_token}".encode()):
-        raise HTTPException(401)
-
-
 @router.post("/internal/v1/scanner/paths", include_in_schema=False)
 async def next_paths(authorization: Annotated[str, Header()] = "") -> list[dict]:
     """Paths that the worker should check. It has no access to the database."""
-    _only_scanner(authorization)
+    only_scanner(authorization)
+    if not await switched_on():
+        return []
     async with platform_tx() as c:
         running = select(apis.c.tenant_id).where(apis.c.discovery_until > func.now()).distinct()
         waiting = (await c.execute(running)).scalars().all()
@@ -231,7 +227,7 @@ async def next_paths(authorization: Annotated[str, Header()] = "") -> list[dict]
 
 @router.post("/internal/v1/scanner/results", include_in_schema=False, status_code=204)
 async def result(body: ScanResult, authorization: Annotated[str, Header()] = "") -> None:
-    _only_scanner(authorization)
+    only_scanner(authorization)
     async with tenant_tx(body.tenant_id) as c:
         pending = observed.c.id == body.id, observed.c.state == "pending"
         row = (await c.execute(select(observed).where(*pending).with_for_update())).mappings().first()

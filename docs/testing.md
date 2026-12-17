@@ -102,6 +102,29 @@ Apart from that request, the firewall matched nothing in the lab's traffic. The 
 
 The lab has one hidden endpoint, and its backend answers `OPTIONS` in the usual way. This shows that the method works, **not how many it would find elsewhere**.
 
+## Vulnerability scanner
+
+The vulnerable bank has 15 planted weaknesses, listed in [`planted.yaml`](../lab/planted.yaml). The scanner does not see this list.
+
+| Scan | Planted weaknesses found | Confirmed high or critical findings |
+|---|---|---|
+| Vulnerable bank, directly | 15 of 15 | Many |
+| Vulnerable bank, through the gateway | 0 of 15 | None |
+| Secured bank, directly | | None |
+| Secured bank, through the gateway | | None |
+
+**15 of 15 does not mean that it finds everything.** The same people planted the weaknesses and wrote the tests, so this only shows that each test works. An independent comparison with OWASP ZAP follows in G4c.
+
+Through the gateway some findings remain, in both banks: the lab has no rate limit for profile updates, for freezing accounts and for most reads. They are true, and left in as an example. The secured bank refuses direct requests altogether, so few tests can judge there. Through the gateway, the tests of object access, roles, logins and forged tokens all had a working control.
+
+| Test on the running platform | Result |
+|---|---|
+| A scan without permission | Refused |
+| A scan with permission, but the backend does not show the token | Failed, and no test was sent |
+| The emergency stop during a scan | The scan ends, and new ones are refused |
+
+Unit tests run the scanner against a small sound bank, where it must find nothing, and a backend that says yes to everything, where it must confirm nothing.
+
 ## Load
 
 The table was measured for G1. Single later runs at 200 requests per second, p50 / p95 through the gateway:
@@ -138,6 +161,8 @@ Up to 500 requests per second the gateway adds about 2 ms at the median and 3 ms
 | Attack test | A reply too large to inspect was refused but recorded as allowed | Recorded as `RESPONSE_TOO_LARGE` or `RESPONSE_INCOMPLETE` |
 | Attack test | The processor rejected events about broken HTTP framing, whose fields are empty | Fixed, and the event recovered from the dead letter topic |
 | Attack test | The processor refused events about backends, a kind it did not know | Fixed, and all 18 events recovered from the dead letter topic |
+| Unit test | Testing a permitted update replaced a customer's email address with a dummy value | Values that are there already are written back |
+| Review | The secured bank passed partly because the scanner had no second customer to try | Both exist now, and a core test that cannot judge fails the check |
 | Attack test | An endpoint documented by a second API on the same backend was reported as undocumented | Every specification for that backend counts |
 | Review | A caller who kept retrying after a challenge could have raised the score that caused it | Refusals because of risk are never counted |
 | Attack test | Events that two gateways delivered out of order could hide the last step of an attack | Every time window the late event belongs to is checked |

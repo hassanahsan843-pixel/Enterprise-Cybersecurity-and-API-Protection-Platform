@@ -1,4 +1,4 @@
-"""Usage: python -m lab.attack_simulator seed | attack | degraded <case> [<run>]"""
+"""Usage: python -m lab.attack_simulator seed | attack | scan | degraded <case> [<run>]"""
 
 import hashlib
 import os
@@ -13,7 +13,7 @@ import httpx
 import jwt
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from lab.attack_simulator import login, seed
+from lab.attack_simulator import login, scan, seed
 from lab.attack_simulator.world import GATEWAY, http, identity, operator, scenarios, seen, wait_until
 
 failures = 0
@@ -1006,6 +1006,8 @@ match sys.argv[1:]:
         seed.main()
     case ["attack"]:
         attack()
+    case ["scan"]:
+        scan.main(report)
     case ["degraded", "events-arrive", run]:
         events_arrive(run)
     case ["degraded", ("processor" | "detector" | "kafka") as which, run]:

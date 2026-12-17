@@ -259,6 +259,7 @@ def attack() -> None:
         sys.exit(f"attack: unexpected published ports {published}")
     print("PASS  only the edge, the control plane and the login are published, on 127.0.0.1", flush=True)
     simulate("attack")
+    simulate("scan")
     run("docker", "compose", "run", "--rm", "--no-deps", "outsider")
     run("docker", "compose", "exec", "-T", "scanner", "python", "-c", SCANNER_REACH)
     run("docker", "compose", "stop", "bank-b-customer", "routes")

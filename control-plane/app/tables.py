@@ -118,6 +118,23 @@ snapshots = _t(
     "posture_snapshots", _c("tenant_id", Uuid), _c("api_id", Uuid), Column("day", Date), _c("score", Integer),
     _c("deductions", JSONB),
 )  # fmt: skip
+scan_targets = _t(
+    "scan_targets", _c("tenant_id", Uuid), _c("upstream"), _c("token"), _c("requested_by"), _ts("created_at"),
+    Column("proven_at", TIMESTAMP(timezone=True)),
+)  # fmt: skip
+scans = _t(
+    "scans", _id(), _c("tenant_id", Uuid), _c("api_id", Uuid), _c("upstream"), _c("route"),
+    _c("allow_writes", Boolean), _c("max_requests", Integer), _c("state"), _c("reason"), _c("identities"),
+    _c("requests", Integer), _c("coverage", JSONB), _c("created_by"), _ts("created_at"),
+    Column("heartbeat_at", TIMESTAMP(timezone=True)), Column("finished_at", TIMESTAMP(timezone=True)),
+)  # fmt: skip
+findings = _t(
+    "findings", _id(), _c("tenant_id", Uuid), _c("scan_id", Uuid), _c("test"), _c("method"), _c("path"),
+    _c("confirmed", Boolean), _c("evidence", JSONB), _ts("created_at"),
+)  # fmt: skip
+scanner_switch = _t(
+    "scanner_switch", _c("enabled", Boolean), _c("changed_by"), _ts("changed_at"),
+)  # fmt: skip
 alerts = _t(
     "alerts", _id(), _c("tenant_id", Uuid), _c("rule"), _c("rule_version", Integer), _c("title"),
     _c("severity"), _c("confidence", Integer), _c("entity_kind"), _c("entity_id"),

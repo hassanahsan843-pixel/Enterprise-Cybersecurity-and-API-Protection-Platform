@@ -18,6 +18,8 @@ identities:
   bank-admin: { realm: bank-a, sub: admin-1, claims: { roles: [bank_admin], clearance: 1 } }
   senior-admin: { realm: bank-a, sub: admin-2, claims: { roles: [bank_admin], clearance: 2 } }
   bank-b-customer: { realm: bank-b, sub: cust-100, claims: { roles: [customer], customer_id: cust-100 } }
+  bank-b-customer-200: { realm: bank-b, sub: cust-200, claims: { roles: [customer], customer_id: cust-200 } }
+  bank-b-admin: { realm: bank-b, sub: admin-1, claims: { roles: [bank_admin], clearance: 2 } }
   expired: { <<: *c100, ttl: -120 }
   forged-signature: { <<: *c100, signing: rogue }
   unsigned: { <<: *c100, signing: none }

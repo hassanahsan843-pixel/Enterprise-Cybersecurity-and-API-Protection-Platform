@@ -6,7 +6,9 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, RootModel, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, RootModel, field_validator, model_validator
+
+from app.catalogue import TESTS
 
 METHODS = Literal["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 Name = Annotated[str, Field(min_length=1, max_length=120)]
@@ -325,6 +327,104 @@ class ScanResult(Strict):
     id: UUID
     state: Literal["exists", "absent", "unclear", "unreachable"]
     allow: list[Annotated[str, Field(pattern=r"^[A-Z]{1,20}$")]] = Field([], max_length=20)
+
+
+class TargetIn(Strict):
+    upstream: Annotated[str, Field(max_length=63)]
+
+
+class SwitchIn(Strict):
+    enabled: bool
+
+
+class ScanIdentity(Strict):
+    """A test account. `objects` are values that belong to it, by parameter name."""
+
+    headers: dict[
+        Literal["authorization", "x-api-key", "cookie"],
+        Annotated[str, Field(max_length=8000, pattern=r"^[\x20-\x7e]+$")],
+    ] = Field(min_length=1)
+    roles: list[Role] = Field([], max_length=20)
+    objects: dict[Name, Annotated[str, Field(pattern=r"^[A-Za-z0-9._~@:-]{1,200}$")] | int] = Field(
+        {}, max_length=50
+    )
+
+
+class ScanIn(Strict):
+    api_id: UUID
+    route: Literal["direct", "gateway"] = "direct"
+    # Without this, only GET requests are sent.
+    allow_writes: bool = False
+    max_requests: int = Field(1000, ge=1, le=5000)
+    # user_a is the attacker, user_b the victim. The outsider belongs to another tenant.
+    identities: dict[Literal["user_a", "user_b", "admin", "outsider"], ScanIdentity]
+
+    @model_validator(mode="after")
+    def someone_to_test_with(self):
+        if "user_a" not in self.identities:
+            raise ValueError("user_a is needed for every test")
+        return self
+
+
+def _known_test(name: str) -> str:
+    if name not in TESTS:
+        raise ValueError("unknown test")
+    return name
+
+
+# The scanner talks to strange systems, so its reports are checked strictly.
+ReportedPath = Annotated[str, Field(pattern=r"^/[A-Za-z0-9._~{}/@:-]{0,299}$")]
+Verb = Literal["GET", "POST", "PUT", "PATCH", "DELETE"]
+TestName = Annotated[str, AfterValidator(_known_test)]
+
+
+class ScanProgress(Strict):
+    tenant_id: UUID
+    requests: int = Field(ge=0, le=100_000)
+    proven: bool = False
+
+
+class Evidence(Strict):
+    identity: Literal["anonymous", "user_a", "user_b", "admin", "outsider", "forged"] | None = None
+    statuses: list[Annotated[int, Field(ge=100, le=599)]] = Field([], max_length=10)
+    fields: list[Annotated[str, Field(pattern=r"^[A-Za-z0-9_.-]{1,64}$")]] = Field([], max_length=20)
+
+
+class FindingIn(Strict):
+    test: TestName
+    method: Verb
+    path: ReportedPath
+    confirmed: bool
+    evidence: Evidence
+
+
+class CoverageIn(Strict):
+    test: TestName | Literal["business_logic", "third_parties"]
+    method: Verb
+    path: ReportedPath
+    outcome: Literal["found", "passed", "not_tested"]
+    reason: (
+        Literal[
+            "WRITES_NOT_PERMITTED", "NO_TEST_VALUE", "NO_SUCH_IDENTITY", "VALID_REQUEST_REFUSED", "RATE_LIMITED",
+            "LIMIT_TOO_HIGH_TO_TEST", "NO_ROLES_KNOWN", "NOT_APPLICABLE", "NEEDS_A_PERSON", "UNREACHABLE",
+            "BUDGET_SPENT", "UNCLEAR",
+        ]
+        | None
+    ) = None  # fmt: skip
+
+
+class ScanFinish(Strict):
+    tenant_id: UUID
+    state: Literal["done", "failed"]
+    reason: (
+        Literal[
+            "BUDGET_SPENT", "NOT_PROVEN", "TARGET_REFUSED", "UNREACHABLE", "LOST_CONTACT", "SCANNER_ERROR"
+        ]
+        | None
+    ) = None
+    requests: int = Field(ge=0, le=100_000)
+    findings: list[FindingIn] = Field([], max_length=2000)
+    coverage: list[CoverageIn] = Field([], max_length=10_000)
 
 
 class RiskResetIn(Strict):

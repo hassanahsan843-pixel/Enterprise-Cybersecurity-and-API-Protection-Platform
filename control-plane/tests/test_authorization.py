@@ -14,6 +14,9 @@ LOGIN = {("GET", "/api/v1/auth/login"), ("GET", "/api/v1/auth/callback")}
 # A gateway token and a signed logout token. Tested in their own files.
 OWN_CHECK = {
     "/internal/v1/scanner/paths",
+    "/internal/v1/scanner/scans",
+    "/internal/v1/scanner/scans/{scan_id}/progress",
+    "/internal/v1/scanner/scans/{scan_id}/finish",
     "/internal/v1/scanner/results",
     "/internal/v1/bundle",
     "/api/v1/auth/backchannel-logout",
@@ -43,6 +46,16 @@ EXPECTED = {
     ("GET", f"{P}/apis/{{api_id}}/specifications/{{version}}/changes"): "apis:read",
     ("GET", f"{P}/apis/{{api_id}}/sensitive-data"): "apis:read",
     ("GET", f"{P}/apis/{{api_id}}/posture"): "apis:read",
+    ("GET", f"{P}/scan-targets"): "scans:read",
+    ("POST", f"{P}/scan-targets"): "scans:write",
+    ("DELETE", f"{P}/scan-targets/{{name}}"): "scans:write",
+    ("GET", f"{P}/scans"): "scans:read",
+    ("POST", f"{P}/scans"): "scans:write",
+    ("GET", f"{P}/scans/{{scan_id}}"): "scans:read",
+    ("GET", f"{P}/scans/{{scan_id}}/comparison"): "scans:read",
+    ("POST", f"{P}/scans/{{scan_id}}/cancel"): "scans:write",
+    ("GET", f"{P}/platform/scanning"): "scanning:write",
+    ("PUT", f"{P}/platform/scanning"): "scanning:write",
     ("POST", f"{P}/credentials"): "credentials:write",
     ("GET", f"{P}/credentials"): "credentials:read",
     ("POST", f"{P}/credentials/{{credential_id}}/revoke"): "credentials:write",
@@ -92,7 +105,7 @@ def test_every_route_is_covered():
 
 
 def url(path: str) -> str:
-    return path.format(api_id=uuid4(), alert_id=uuid4(), suppression_id=uuid4(), rule="none", credential_id=uuid4(), event_id=uuid4(), policy_id=uuid4(), member_id=uuid4(), name="none", tenant_id=uuid4(),
+    return path.format(api_id=uuid4(), scan_id=uuid4(), alert_id=uuid4(), suppression_id=uuid4(), rule="none", credential_id=uuid4(), event_id=uuid4(), policy_id=uuid4(), member_id=uuid4(), name="none", tenant_id=uuid4(),
                        version=1, decision="approve", state="suspend")  # fmt: skip
 
 
