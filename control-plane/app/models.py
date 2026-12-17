@@ -65,15 +65,39 @@ class Match(Strict):
         return v
 
 
-class Bind(Strict):
-    param: str | None = None
-    body: str | None = None
+class Condition(Strict):
+    """An attribute of the caller, taken from the verified token."""
+
     claim: Name
+    one_of: list[Annotated[str, Field(min_length=1, max_length=200)]] | None = Field(
+        None, min_length=1, max_length=100
+    )
+    at_least: int | None = None
 
     @model_validator(mode="after")
     def exactly_one(self):
-        if bool(self.param) == bool(self.body):
-            raise ValueError("give exactly one of param or body")
+        if (self.one_of is None) == (self.at_least is None):
+            raise ValueError("give exactly one of one_of or at_least")
+        return self
+
+
+class Bind(Strict):
+    """Ties an object to the caller. The object is named by a path parameter, a
+    body property, or a property of the reply (GET only). With `owner_of`, the
+    backend is asked who owns the object, and that owner must be the claim."""
+
+    param: Name | None = None
+    body: Name | None = None
+    response: Name | None = None
+    claim: Name
+    owner_of: Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]{0,62}$")] | None = None
+
+    @model_validator(mode="after")
+    def exactly_one(self):
+        if sum(v is not None for v in (self.param, self.body, self.response)) != 1:
+            raise ValueError("give exactly one of param, body or response")
+        if self.owner_of and self.response:
+            raise ValueError("owner_of needs param or body")
         return self
 
 
@@ -83,14 +107,15 @@ class Authorization(Strict):
     match: Match
     public: bool = False
     roles: list[Role] = []
-    bind: list[Bind] = []
+    when: list[Condition] = Field([], max_length=20)
+    bind: list[Bind] = Field([], max_length=20)
 
     @model_validator(mode="after")
     def meaningful(self):
         if self.public == bool(self.roles):
             raise ValueError("give either roles or public: true")
-        if self.public and self.bind:
-            raise ValueError("a public policy has no identity to bind")
+        if self.public and (self.bind or self.when):
+            raise ValueError("a public policy has no identity to check")
         return self
 
 
@@ -116,8 +141,19 @@ class Ip(Strict):
         return [str(ipaddress.ip_network(c)) for c in v]
 
 
+class ResponseFields(Strict):
+    """Hides properties of JSON replies, at any depth."""
+
+    type: Literal["response"]
+    mode: Literal["enforce", "monitor"] = "enforce"
+    match: Match
+    fields: list[Name] = Field(min_length=1, max_length=100)
+    action: Literal["mask", "remove"] = "mask"
+    unless_roles: list[Role] = []
+
+
 class Definition(RootModel):
-    root: Annotated[Authorization | RateLimit | Ip, Field(discriminator="type")]
+    root: Annotated[Authorization | RateLimit | Ip | ResponseFields, Field(discriminator="type")]
 
 
 Reason = Annotated[str, Field(min_length=3, max_length=500)]
@@ -173,3 +209,10 @@ class MemberIn(Strict):
         if (self.role == "super_admin") != (self.tenant_id is None):
             raise ValueError("every role except super_admin belongs to a tenant")
         return self
+
+
+class UpstreamIn(Strict):
+    tenant_id: UUID
+    name: Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")]
+    host: Annotated[str, Field(pattern=r"^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$")]
+    port: int = Field(ge=1, le=65535)

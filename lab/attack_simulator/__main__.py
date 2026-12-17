@@ -64,10 +64,10 @@ def attack_once(s: dict, desk: dict[str, httpx.Client]) -> None:
     allowed = s["reason"] == "ALLOWED"
     if reply.status_code != s["expect"]:
         problems.append(f"status {reply.status_code}, expected {s['expect']}")
-    if arrived != int(allowed):
+    if arrived != s.get("arrives", int(allowed)):
         problems.append(f"backend received {arrived} requests")
     if s.get("hides") and s["hides"] in reply.text:
-        problems.append("internal details leaked")
+        problems.append(f"the reply contains {s['hides']}")
     if request_id := reply.headers.get("x-request-id"):
         event = event_for(desk[tenant], request_id)
         if (event["reason_code"], event["action"]) != (s["reason"], "ALLOWED" if allowed else "BLOCKED"):
@@ -265,6 +265,11 @@ def operator_boundaries() -> None:
         "approve own change": (admin.post(f"{version}/approve", json=approval), 409),
         "analyst approves": (analyst.post(f"{version}/approve", json=approval), 403),
         "other tenant approves": (foreign.post(f"{version}/approve", json=approval), 404),
+        "use another bank's backend": (
+            admin.post("/apis", json={"name": "detour", "upstream": "bank-b-customer"}),
+            422,
+        ),
+        "register a backend": (admin.post("/platform/upstreams", json={}), 403),
         "bank token": (httpx.get(f"{admin.base_url}policies", headers=identity("bank-admin")), 401),
     }
     problems += [f"{n}: {r.status_code}" for n, (r, want) in attempts.items() if r.status_code != want]
@@ -308,6 +313,81 @@ def revocation() -> None:
     report("Stolen token, then whole user, revoked", problems, f"both gateways refused within {took:.1f}s")
 
 
+def backends_at_runtime() -> None:
+    """A new backend works without a restart. One that points at our own
+    control plane is never connected, whoever registered it."""
+    platform = operator("platform-admin")
+    admin, second = operator("bank-a-admin"), operator("bank-a-reviewer")
+    run, paths = uuid4().hex[:8], {}
+    # The good one comes last: once it works, the other was processed as well.
+    for kind, host in {"inside": "control-plane", "good": "bank-a-customer"}.items():
+        name, paths[kind] = f"probe-{kind}-{run}", f"/probe-{kind}-{run}"
+        seed.backend(platform, "bank-a", name, host)
+        api = admin.post("/apis", json={"name": name, "upstream": name}).raise_for_status().json()
+        operation = {"get": {"responses": {"200": {"description": "ok"}}}}
+        document = {
+            "openapi": "3.0.3",
+            "info": {"title": name, "version": "1"},
+            "paths": {paths[kind]: operation},
+        }
+        admin.post(f"/apis/{api['id']}/import-openapi", json=document).raise_for_status()
+        seed.activate(admin, second, name, seed.allow(paths[kind], ["GET"], public=True), "Test of routes")
+    before = seen("bank-a-customer")
+    ask = {kind: lambda p=path: http.get(GATEWAY + p, headers=BANK_A) for kind, path in paths.items()}
+    wait_until(
+        lambda: ask["good"]().status_code == 404 and seen("bank-a-customer") > before, what="new backend"
+    )
+    # 404 would be the control plane's own answer.
+    codes = [ask["inside"]().status_code for _ in range(8)]
+    problems = [] if set(codes) == {503} else [f"got {set(codes)}"]
+    report("Backend that points at our control plane", problems, "never connected; a real one is")
+
+
+def dry_run() -> None:
+    admin, second = operator("bank-a-admin"), operator("bank-a-reviewer")
+    policy = next(p for p in admin.get("/policies").json() if p["name"] == "Customers read reports")
+    draft = {"definition": {**policy["definition"], "roles": ["auditor"]}, "reason": "Is anyone using this?"}
+    path = f"/policies/{policy['id']}/versions"
+    made = admin.post(path, json=draft).raise_for_status().json()
+    result = admin.post(f"{path}/{made['version']}/dry-run", params={"hours": 1}).raise_for_status().json()
+    changes = {(c["before"], c["after"]): c["count"] for c in result["changes"]}
+    problems = []
+    if list(changes) != [("ALLOWED", "ROLE_REQUIRED")] or not result["unchanged"]:
+        problems.append(str(result))
+    else:
+        example = admin.get(f"/events/{result['changes'][0]['example']}").json()
+        if not example["path"].startswith("/api/v1/reports/"):
+            problems.append(f"wrong example {example['path']}")
+    second.post(
+        f"{path}/{made['version']}/reject", json={"content_hash": made["content_hash"]}
+    ).raise_for_status()
+    note = f"{result['unchanged']} unchanged, {sum(changes.values())} would be refused, {result['unknown']} unknown"
+    report("Dry run of a stricter policy", problems, note)
+
+
+def oversized_reply(desk: dict[str, httpx.Client]) -> None:
+    """A reply too large to inspect may hold a hidden field, so it is refused."""
+    path, me = "/api/v1/customers/cust-100", identity("customer-100")
+    backend = f"http://bank-a-customer:8000{path}"
+    name = http.get(backend).json()["name"]
+    try:
+        http.patch(backend, json={"name": "x" * 300_000}).raise_for_status()
+        reply = http.get(GATEWAY + path, headers=BANK_A | me)
+    finally:
+        http.patch(backend, json={"name": name}).raise_for_status()
+    # 500 when Envoy notices the size before it reads the gateway's answer.
+    problems = []
+    if reply.status_code not in (500, 502) or len(reply.content) > 5000:
+        problems.append(f"status {reply.status_code}, {len(reply.content)} bytes")
+
+    def found():
+        params = {"reason_code": "RESPONSE_TOO_LARGE"}
+        return [e for e in desk["bank-a"].get("/events", params=params).json() if e["path"] == path]
+
+    wait_until(found, seconds=10, what="event for an oversized reply")
+    report("Reply too large to inspect", problems, "refused, not passed on unchecked")
+
+
 def around_the_gateway() -> None:
     """On the backend's own network, with a perfectly valid customer token."""
     url = "http://bank-b-customer:8000/api/v1/accounts/acc-1001"
@@ -318,6 +398,8 @@ def around_the_gateway() -> None:
     forged = jwt.encode(claims, Ed25519PrivateKey.generate(), algorithm="EdDSA")
     cases = {"none": {}, "forged": {"x-aegis-assertion": forged}, "empty": {"x-aegis-assertion": ""}}
     codes = {name: http.get(url, headers=token | extra).status_code for name, extra in cases.items()}
+    question = "http://bank-b-customer:8000/_aegis/owner/accounts/acc-1001"
+    codes["ownership question"] = http.get(question, headers=token).status_code
     problems = [f"{n}: {c}" for n, c in codes.items() if c != 401]
     report("Secured bank called without the gateway", problems, "401 with a valid customer token")
 
@@ -340,6 +422,9 @@ def attack() -> None:
     api_key_lifecycle()
     operator_login()
     operator_boundaries()
+    dry_run()
+    backends_at_runtime()
+    oversized_reply(desk)
     around_the_gateway()
     revocation()
     gateways_agree()
@@ -353,6 +438,8 @@ LABELS = {
     "control-plane": "control-plane down",
     "stale": "policies unconfirmed",
     "gateway": "gateway down",
+    "routes": "route server down",
+    "backend": "backend down",
 }
 
 
@@ -392,6 +479,16 @@ def degraded(case: str) -> None:
         branches = http.get(f"{GATEWAY}/api/v1/branches", headers=BANK_A).status_code
         expect("public endpoint is closed too", branches, 500, 503, 504)
         expect("requests that reached the backend", seen("bank-a-customer") - before, 0)
+    elif case == "routes":
+        expect("known backends still work", read("acc-1002", me), 200)
+        expect("authorization still enforced", read("acc-1001", me), 403)
+    elif case == "backend":
+        # Bank B's gateway policy needs an answer from the bank.
+        headers = {"Host": "bank-b.lab.test"} | identity("bank-b-customer")
+        reply = http.get(f"{GATEWAY}/api/v1/accounts/acc-1003", headers=headers)
+        expect("unknown owner, no access", reply.status_code, 503)
+        reason = event_for(operator("bank-b-analyst"), reply.headers["x-request-id"])["reason_code"]
+        report("[backend down] the event says why", [] if reason == "OWNER_UNAVAILABLE" else [reason], reason)
     elif case == "recovered":
         wait_until(lambda: read("acc-1002", me) == 200 and pay() in (201, 429), 40, "recovery")
         report("service recovered", [])

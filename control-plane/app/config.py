@@ -27,9 +27,8 @@ class Settings:
     oidc_client: str = "aegis-console"
     oidc_client_secret: str = _secret("AEGIS_OIDC_CLIENT_SECRET")
     bootstrap_admin: str = os.environ.get("AEGIS_BOOTSTRAP_ADMIN", "").lower()
-    # Backends must be configured by whoever runs the platform. Accepting any
-    # address from a tenant would turn the gateway into an SSRF tool.
-    upstreams: frozenset[str] = frozenset(filter(None, os.environ["AEGIS_UPSTREAMS"].split(",")))
+    # Gateways answer dry runs here.
+    gateway_admin_url: str = os.environ["AEGIS_GATEWAY_ADMIN_URL"]
 
 
 settings = Settings()

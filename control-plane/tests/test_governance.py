@@ -137,8 +137,8 @@ async def owner():
     ],
 )
 async def test_audit_tampering_is_found(admin, tenant, owner, statement, broken_at):
-    for value in ("a", "b"):  # entry 1 is the creation of the tenant
-        await admin.post(f"{B}/revocations", json={"kind": "token", "value": value, "reason": "stolen"})
+    # Entries 1 and 2 are the creation of the tenant and its backend.
+    await admin.post(f"{B}/revocations", json={"kind": "token", "value": "a", "reason": "stolen"})
     assert (await admin.get(f"{B}/audit-logs/verify")).json() == {"entries": 3, "first_broken": None}
     async with owner.begin() as c:
         assert (await c.execute(text(statement), {"t": UUID(tenant)})).rowcount == 1

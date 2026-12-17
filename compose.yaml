@@ -107,7 +107,7 @@ services:
       AEGIS_OIDC_INTERNAL: http://keycloak:8080/realms/aegis
       AEGIS_OIDC_CLIENT_SECRET: ${AEGIS_OIDC_CLIENT_SECRET:?}
       AEGIS_BOOTSTRAP_ADMIN: platform-admin@aegis.test
-      AEGIS_UPSTREAMS: bank-a-customer,bank-a-admin,bank-b-customer,bank-b-admin
+      AEGIS_GATEWAY_ADMIN_URL: http://gateway:9002
     networks: [core]
     ports: ["127.0.0.1:18000:8000"]
     read_only: true
@@ -133,7 +133,7 @@ services:
       # High, because every lab client shares one address.
       AEGIS_FLOOD_RPS: "5000"
     networks: [core]
-    volumes: [bundle:/data]
+    volumes: [bundle:/data, sockets:/run/aegis]
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -142,14 +142,33 @@ services:
       redis: { condition: service_healthy }
     restart: unless-stopped
 
+  # Tells Envoy where backends are. It listens on a socket only, so being on the
+  # backends' network exposes nothing.
+  routes:
+    image: aegis-gateway:local
+    command: [routes]
+    environment:
+      AEGIS_GATEWAY_TOKEN: ${AEGIS_GATEWAY_TOKEN:?}
+      AEGIS_BUNDLE_PUBLIC_KEY: ${AEGIS_BUNDLE_PUBLIC_KEY:?}
+      AEGIS_UPSTREAM_NETWORKS: 10.213.0.0/24
+      AEGIS_RESERVED_HOSTS: envoy
+    networks: [core, lab]
+    volumes: [routes:/data, sockets:/run/aegis]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck: { test: [CMD, /gateway, healthcheck, routes], interval: 2s, timeout: 2s, retries: 30 }
+    depends_on: { gateway: { condition: service_healthy } }
+    restart: unless-stopped
+
   envoy:
     image: envoyproxy/envoy:v1.40.2@sha256:8de97e654644827d62afdbf7e1d3dc9fee01a8690d410dd1c63a30dc6b6cecbb
     command: [envoy, -c, /etc/envoy/envoy.yaml, --log-level, warn]
     # The only component that clients and backends both touch.
     networks: [edge, core, lab]
     ports: ["127.0.0.1:18080:8080"]
-    volumes: ["./gateway/envoy/envoy.yaml:/etc/envoy/envoy.yaml:ro"]
-    depends_on: { gateway: { condition: service_healthy } }
+    volumes: ["./gateway/envoy/envoy.yaml:/etc/envoy/envoy.yaml:ro", "sockets:/run/aegis"]
+    depends_on: { gateway: { condition: service_healthy }, routes: { condition: service_healthy } }
     restart: unless-stopped
 
   issuer:
@@ -213,7 +232,7 @@ services:
       AEGIS_OIDC_ISSUER: http://idp.test/realms/aegis
       AEGIS_OIDC_INTERNAL: http://idp.test/realms/aegis
       AEGIS_OIDC_CLIENT_SECRET: test-client-test-client-test-client-0
-      AEGIS_UPSTREAMS: backend
+      AEGIS_GATEWAY_ADMIN_URL: http://gateway.test:9002
     networks: [core]
     depends_on: { postgres: { condition: service_healthy } }
 
@@ -231,8 +250,12 @@ networks:
     internal: true
   lab:
     internal: true # no route to the internet or the host
+    ipam: { config: [{ subnet: 10.213.0.0/24 }] } # the only network backends may be in
 
 volumes:
   postgres:
   identity:
   bundle:
+  routes:
+  sockets: # in memory, and writable by the different users of Envoy and the gateway
+    driver_opts: { type: tmpfs, device: tmpfs, o: mode=1777 }

@@ -36,6 +36,8 @@ const (
 	assertionHeader = "x-aegis-assertion"
 	// blockedDetail marks our replies in Envoy's access log.
 	blockedDetail = "aegis_blocked"
+	// maxReply is what Envoy can hold back: per_connection_buffer_limit_bytes.
+	maxReply = 128 << 10
 )
 
 var (
@@ -61,6 +63,7 @@ type exchange struct {
 	reason   string // set once decided
 	waiting  bool   // the body is still to come
 	recorded bool
+	reply    *engine.Reply // held back until its body is read
 }
 
 func (s *Server) Process(stream extprocv3.ExternalProcessor_ProcessServer) error {
@@ -68,6 +71,13 @@ func (s *Server) Process(stream extprocv3.ExternalProcessor_ProcessServer) error
 	// A client that disconnects early still leaves a record.
 	defer func() {
 		if x.reason != "" && !x.recorded {
+			if x.reply != nil {
+				// The reply never reached the client: it was too large for
+				// Envoy without announcing so, or one side went away.
+				x.reason = "RESPONSE_INCOMPLETE"
+				s.record(x, http.StatusBadGateway)
+				return
+			}
 			s.record(x, 499)
 		}
 	}()
@@ -107,7 +117,7 @@ func (s *Server) handle(ctx context.Context, x *exchange, msg *extprocv3.Process
 			return s.block(x, begin), nil
 		}
 		x.waiting = false
-		if x.reason = s.Engine.Body(&x.req, m.RequestBody.GetBody()); x.reason != "ALLOWED" {
+		if x.reason = s.Engine.Body(ctx, &x.req, m.RequestBody.GetBody()); x.reason != "ALLOWED" {
 			return s.block(x, begin), nil
 		}
 		return &extprocv3.ProcessingResponse{Response: &extprocv3.ProcessingResponse_RequestBody{RequestBody: &extprocv3.BodyResponse{}}}, nil
@@ -131,15 +141,48 @@ func (s *Server) handle(ctx context.Context, x *exchange, msg *extprocv3.Process
 			}
 			return reply(x, code), nil
 		}
-		if !x.recorded {
+		remove := []string{"server", "x-powered-by"}
+		if x.req.InspectsReply() {
+			h := m.ResponseHeaders.GetHeaders()
+			x.reply = &engine.Reply{Status: code, ContentType: header(h, "content-type"), Encoding: header(h, "content-encoding")}
+			if n, _ := strconv.Atoi(header(h, "content-length")); n > maxReply && !m.ResponseHeaders.GetEndOfStream() {
+				x.reason = "RESPONSE_TOO_LARGE"
+				return s.block(x, begin), nil
+			}
+			if m.ResponseHeaders.GetEndOfStream() {
+				if x.reason, _ = s.Engine.Reply(ctx, &x.req, *x.reply); x.reason != "ALLOWED" {
+					return s.block(x, begin), nil
+				}
+				s.record(x, code)
+			}
+			remove = append(remove, "etag") // it describes the original body
+		} else if !x.recorded {
 			s.record(x, code)
 		}
 		return &extprocv3.ProcessingResponse{Response: &extprocv3.ProcessingResponse_ResponseHeaders{ResponseHeaders: &extprocv3.HeadersResponse{
 			Response: &extprocv3.CommonResponse{HeaderMutation: &extprocv3.HeaderMutation{
 				SetHeaders:    []*corev3.HeaderValueOption{set("x-request-id", x.id.String())},
-				RemoveHeaders: []string{"server", "x-powered-by"},
+				RemoveHeaders: remove,
 			}},
 		}}}, nil
+
+	case *extprocv3.ProcessingRequest_ResponseBody:
+		if x.reply == nil {
+			return nil, status.Error(codes.FailedPrecondition, "unexpected reply body")
+		}
+		x.reply.Body = m.ResponseBody.GetBody()
+		var body []byte
+		if x.reason, body = s.Engine.Reply(ctx, &x.req, *x.reply); x.reason != "ALLOWED" {
+			return s.block(x, begin), nil
+		}
+		s.record(x, x.reply.Status)
+		out := &extprocv3.CommonResponse{}
+		if body != nil {
+			out.BodyMutation = &extprocv3.BodyMutation{Mutation: &extprocv3.BodyMutation_Body{Body: body}}
+			// Envoy refuses a body that does not match the length it announces.
+			out.HeaderMutation = &extprocv3.HeaderMutation{SetHeaders: []*corev3.HeaderValueOption{set("content-length", strconv.Itoa(len(body)))}}
+		}
+		return &extprocv3.ProcessingResponse{Response: &extprocv3.ProcessingResponse_ResponseBody{ResponseBody: &extprocv3.BodyResponse{Response: out}}}, nil
 	}
 	return nil, status.Errorf(codes.InvalidArgument, "unexpected message %T", msg.Request)
 }
@@ -206,10 +249,20 @@ func (s *Server) forward(x *exchange) (*extprocv3.ProcessingResponse, error) {
 			},
 		}}},
 	}
-	if x.waiting {
+	inspect := x.req.InspectsReply()
+	if inspect {
+		// The reply must be readable.
+		h := resp.GetRequestHeaders().Response.HeaderMutation
+		h.RemoveHeaders = append(h.RemoveHeaders, "accept-encoding", "range", "if-none-match", "if-modified-since")
+	}
+	if x.waiting || inspect {
 		// Envoy holds the headers back too, until the body is approved.
-		resp.ModeOverride = &filterv3.ProcessingMode{
-			RequestBodyMode: filterv3.ProcessingMode_BUFFERED, ResponseHeaderMode: filterv3.ProcessingMode_SEND,
+		resp.ModeOverride = &filterv3.ProcessingMode{ResponseHeaderMode: filterv3.ProcessingMode_SEND}
+		if x.waiting {
+			resp.ModeOverride.RequestBodyMode = filterv3.ProcessingMode_BUFFERED
+		}
+		if inspect {
+			resp.ModeOverride.ResponseBodyMode = filterv3.ProcessingMode_BUFFERED
 		}
 	}
 	return resp, nil
@@ -264,6 +317,7 @@ func (s *Server) record(x *exchange, code int) {
 		base.APIID, base.Route = &r.Route.APIID, &r.Route.Template
 	}
 	if r.Principal != nil {
+		base.PrincipalRoles = append([]string{}, r.Principal.Roles...) // never nil, which means unknown
 		base.PrincipalKind, base.PrincipalID = &r.Principal.Kind, events.Ptr(events.Clean(r.Principal.ID, 256))
 	}
 	emit := func(action, reason, policyID string, v engine.Verdict) {

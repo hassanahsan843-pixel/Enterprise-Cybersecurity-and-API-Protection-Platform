@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from app import bundle, db
-from app.tables import apis, events, policies, tenants
+from app.tables import apis, events, policies, tenants, upstreams
 from jsonschema import Draft202012Validator
 from sqlalchemy import insert, select, text, update
 from sqlalchemy.exc import DBAPIError
@@ -32,13 +32,17 @@ async def test_every_tenant_table_is_protected():
 async def test_rows_are_invisible_and_unwritable():
     a, b = UUID(await new_tenant()), UUID(await new_tenant())
     async with db.tenant_tx(b) as c:
-        await c.execute(insert(apis).values(tenant_id=b, name="b", upstream="backend"))
+        theirs = (await c.execute(select(upstreams.c.name))).scalar_one()
+        await c.execute(insert(apis).values(tenant_id=b, name="b", upstream=theirs))
     async with db.tenant_tx(a) as c:
         assert (await c.execute(select(apis))).all() == []
         assert (await c.execute(update(apis).values(name="stolen"))).rowcount == 0
     with pytest.raises(DBAPIError):
         async with db.tenant_tx(a) as c:
-            await c.execute(insert(apis).values(tenant_id=b, name="planted", upstream="backend"))
+            await c.execute(insert(apis).values(tenant_id=b, name="planted", upstream=theirs))
+    with pytest.raises(DBAPIError):  # an own API that leads to another tenant's backend
+        async with db.tenant_tx(a) as c:
+            await c.execute(insert(apis).values(tenant_id=a, name="detour", upstream=theirs))
 
 
 async def test_tenant_does_not_leak_through_the_pool():

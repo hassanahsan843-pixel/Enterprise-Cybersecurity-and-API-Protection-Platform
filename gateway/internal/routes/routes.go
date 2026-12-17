@@ -1,0 +1,190 @@
+// Package routes tells Envoy where backends are.
+//
+// It resolves names itself and gives Envoy only addresses that passed a check.
+// If Envoy resolved the names, whoever controls a backend's DNS could point it
+// at our own database after the check.
+package routes
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net/netip"
+	"slices"
+	"strings"
+	"time"
+
+	clusterv3 "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
+	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
+	endpointv3 "github.com/envoyproxy/go-control-plane/envoy/config/endpoint/v3"
+	httpv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/upstreams/http/v3"
+	discoveryv3 "github.com/envoyproxy/go-control-plane/envoy/service/discovery/v3"
+	"github.com/envoyproxy/go-control-plane/pkg/cache/types"
+	"github.com/envoyproxy/go-control-plane/pkg/cache/v3"
+	"github.com/envoyproxy/go-control-plane/pkg/resource/v3"
+	serverv3 "github.com/envoyproxy/go-control-plane/pkg/server/v3"
+	"google.golang.org/grpc"
+	"google.golang.org/protobuf/types/known/anypb"
+	"google.golang.org/protobuf/types/known/durationpb"
+
+	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/policy"
+)
+
+const (
+	interval  = 2 * time.Second
+	protocols = "envoy.extensions.upstreams.http.v3.HttpProtocolOptions"
+)
+
+type Resolver interface {
+	LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error)
+}
+
+type Server struct {
+	Snapshot func() *policy.Snapshot
+	Resolver Resolver
+	// Allowed lists the networks in which backends may be.
+	Allowed []netip.Prefix
+	// Reserved names hosts of the platform itself, such as Envoy.
+	Reserved []string
+
+	cache   cache.SnapshotCache
+	known   map[policy.Upstream][]netip.Addr
+	refused map[string]bool // already logged
+	version int64
+	current string
+}
+
+// Every Envoy gets the same configuration.
+type everyone struct{}
+
+func (everyone) ID(*corev3.Node) string { return "edge" }
+
+func (s *Server) Register(ctx context.Context, g *grpc.Server) {
+	s.cache = cache.NewSnapshotCache(true, everyone{}, nil)
+	discoveryv3.RegisterAggregatedDiscoveryServiceServer(g, serverv3.NewServer(ctx, s.cache, nil))
+}
+
+func (s *Server) Run(ctx context.Context) {
+	for {
+		if err := s.update(ctx); err != nil {
+			slog.Error("routes not updated", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(interval):
+		}
+	}
+}
+
+func (s *Server) update(ctx context.Context) error {
+	snap := s.Snapshot()
+	if snap == nil {
+		return nil // Envoy waits, and has no routes meanwhile
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	reserved := map[netip.Addr]bool{}
+	for _, host := range s.Reserved {
+		found, err := s.Resolver.LookupNetIP(ctx, "ip4", host)
+		if err != nil {
+			return fmt.Errorf("reserved host %s: %w", host, err) // without it the check would be incomplete
+		}
+		for _, a := range found {
+			reserved[a.Unmap()] = true
+		}
+	}
+	known, refused := map[policy.Upstream][]netip.Addr{}, map[string]bool{}
+	for _, u := range snap.Upstreams {
+		found, err := s.Resolver.LookupNetIP(ctx, "ip4", u.Host)
+		if err != nil {
+			slog.Warn("backend name did not resolve; keeping its last addresses", "upstream", u.Name, "error", err)
+			found = s.known[u]
+		}
+		for _, a := range found {
+			a = a.Unmap()
+			if reserved[a] || !s.permitted(a) {
+				key := u.Name + " " + a.String()
+				if !s.refused[key] {
+					slog.Error("backend address refused", "upstream", u.Name, "address", a)
+				}
+				refused[key] = true
+				continue
+			}
+			if !slices.Contains(known[u], a) {
+				known[u] = append(known[u], a)
+			}
+		}
+		slices.SortFunc(known[u], netip.Addr.Compare)
+	}
+	s.known, s.refused = known, refused
+	return s.publish(ctx, snap.Upstreams)
+}
+
+func (s *Server) permitted(a netip.Addr) bool {
+	if a.IsLoopback() || a.IsLinkLocalUnicast() || a.IsMulticast() || a.IsUnspecified() {
+		return false // even if someone allows a network this wide
+	}
+	return slices.ContainsFunc(s.Allowed, func(p netip.Prefix) bool { return p.Contains(a) })
+}
+
+func (s *Server) publish(ctx context.Context, upstreams []policy.Upstream) error {
+	upstreams = slices.Clone(upstreams)
+	slices.SortFunc(upstreams, func(a, b policy.Upstream) int { return strings.Compare(a.Name, b.Name) })
+	var text strings.Builder
+	var clusters []types.Resource
+	for _, u := range upstreams {
+		fmt.Fprintln(&text, u, s.known[u])
+		c, err := cluster(u, s.known[u])
+		if err != nil {
+			return err
+		}
+		clusters = append(clusters, c)
+	}
+	if text.String() == s.current && s.version > 0 {
+		return nil
+	}
+	// Based on time, so that a restarted server never repeats a number.
+	version := max(time.Now().UnixNano(), s.version+1)
+	snapshot, err := cache.NewSnapshot(fmt.Sprint(version), map[resource.Type][]types.Resource{resource.ClusterType: clusters})
+	if err != nil {
+		return err
+	}
+	if err := s.cache.SetSnapshot(ctx, "edge", snapshot); err != nil {
+		return err
+	}
+	s.version, s.current = version, text.String()
+	slog.Info("routes published", "backends", len(clusters))
+	return nil
+}
+
+func cluster(u policy.Upstream, addresses []netip.Addr) (*clusterv3.Cluster, error) {
+	options, err := anypb.New(&httpv3.HttpProtocolOptions{
+		// Drop idle connections before the backend does. Closing at the same
+		// moment as a new request would lose that request.
+		CommonHttpProtocolOptions: &corev3.HttpProtocolOptions{IdleTimeout: durationpb.New(3 * time.Second)},
+		UpstreamProtocolOptions: &httpv3.HttpProtocolOptions_ExplicitHttpConfig_{ExplicitHttpConfig: &httpv3.HttpProtocolOptions_ExplicitHttpConfig{
+			ProtocolConfig: &httpv3.HttpProtocolOptions_ExplicitHttpConfig_HttpProtocolOptions{HttpProtocolOptions: &corev3.Http1ProtocolOptions{}},
+		}},
+	})
+	if err != nil {
+		return nil, err
+	}
+	var endpoints []*endpointv3.LbEndpoint
+	for _, a := range addresses {
+		endpoints = append(endpoints, &endpointv3.LbEndpoint{HostIdentifier: &endpointv3.LbEndpoint_Endpoint{Endpoint: &endpointv3.Endpoint{
+			Address: &corev3.Address{Address: &corev3.Address_SocketAddress{SocketAddress: &corev3.SocketAddress{
+				Address: a.String(), PortSpecifier: &corev3.SocketAddress_PortValue{PortValue: uint32(u.Port)},
+			}}},
+		}}})
+	}
+	return &clusterv3.Cluster{
+		Name:                          u.Name,
+		ClusterDiscoveryType:          &clusterv3.Cluster_Type{Type: clusterv3.Cluster_STATIC},
+		ConnectTimeout:                durationpb.New(time.Second),
+		TypedExtensionProtocolOptions: map[string]*anypb.Any{protocols: options},
+		LoadAssignment: &endpointv3.ClusterLoadAssignment{
+			ClusterName: u.Name, Endpoints: []*endpointv3.LocalityLbEndpoints{{LbEndpoints: endpoints}},
+		},
+	}, nil
+}

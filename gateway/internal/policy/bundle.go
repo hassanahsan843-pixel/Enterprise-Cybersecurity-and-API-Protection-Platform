@@ -23,6 +23,14 @@ type TenantSpec struct {
 	Policies    []PolicySpec `json:"policies"`
 	Credentials []Credential `json:"credentials"`
 	Revocations []Revocation `json:"revocations"`
+	Upstreams   []Upstream   `json:"upstreams"`
+}
+
+// Upstream is a backend. Only the platform registers them, per tenant.
+type Upstream struct {
+	Name string `json:"name"`
+	Host string `json:"host"`
+	Port uint16 `json:"port"`
 }
 
 // Revocation refuses tokens before they expire.
@@ -66,14 +74,15 @@ type Match struct {
 }
 
 type Definition struct {
-	Type  string `json:"type"` // authorization | rate_limit | ip
+	Type  string `json:"type"` // authorization | rate_limit | ip | response
 	Mode  string `json:"mode"` // enforce | monitor
 	Match Match  `json:"match"`
 
 	// authorization
-	Public bool     `json:"public"`
-	Roles  []string `json:"roles"`
-	Bind   []Bind   `json:"bind"`
+	Public bool        `json:"public"`
+	Roles  []string    `json:"roles"`
+	When   []Condition `json:"when"`
+	Bind   []Bind      `json:"bind"`
 
 	// rate_limit
 	Requests      int    `json:"requests"`
@@ -83,12 +92,28 @@ type Definition struct {
 	// ip
 	Effect string   `json:"effect"` // deny | allow_only
 	CIDRs  []string `json:"cidrs"`
+
+	// response
+	Fields      []string `json:"fields"`
+	Action      string   `json:"action"` // mask | remove
+	UnlessRoles []string `json:"unless_roles"`
 }
 
-// Bind ties a request value to a token claim: the claim must equal the value,
-// or be a list that contains it.
+// Condition limits a grant by an attribute of the caller, from the token.
+type Condition struct {
+	Claim   string       `json:"claim"`
+	OneOf   []string     `json:"one_of"`
+	AtLeast *json.Number `json:"at_least"`
+}
+
+// Bind ties an object to a token claim: the claim must equal the value, or be a
+// list that contains it. With OwnerOf, the owner of the object is compared
+// instead of the object itself.
 type Bind struct {
 	Param string `json:"param"` // path parameter
 	Body  string `json:"body"`  // top-level body property
 	Claim string `json:"claim"`
+
+	OwnerOf  string `json:"owner_of"` // kind of object the backend is asked about
+	Response string `json:"response"` // top-level property of the reply
 }

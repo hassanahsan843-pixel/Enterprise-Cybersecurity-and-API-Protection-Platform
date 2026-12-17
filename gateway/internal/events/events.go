@@ -30,15 +30,17 @@ type Event struct {
 	SourceIP      *string   `json:"source_ip"`
 	PrincipalKind *string   `json:"principal_kind"`
 	PrincipalID   *string   `json:"principal_id"`
-	APIID         *string   `json:"api_id"`
-	Route         *string   `json:"route"`
-	HTTPMethod    string    `json:"http_method"`
-	Path          string    `json:"path"`
-	StatusCode    int       `json:"status_code"`
-	PolicyID      *string   `json:"policy_id"`
-	RequestID     string    `json:"request_id"`
-	GatewayID     string    `json:"gateway_id"`
-	LatencyUS     int64     `json:"latency_us"`
+	// Roles make it possible to test a new policy against past requests.
+	PrincipalRoles []string `json:"principal_roles"`
+	APIID          *string  `json:"api_id"`
+	Route          *string  `json:"route"`
+	HTTPMethod     string   `json:"http_method"`
+	Path           string   `json:"path"`
+	StatusCode     int      `json:"status_code"`
+	PolicyID       *string  `json:"policy_id"`
+	RequestID      string   `json:"request_id"`
+	GatewayID      string   `json:"gateway_id"`
+	LatencyUS      int64    `json:"latency_us"`
 }
 
 // Ptr returns nil for an empty string.

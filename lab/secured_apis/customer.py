@@ -35,6 +35,13 @@ def profile(customer_id: str) -> dict:
     return dict(found)
 
 
+@app.get("/_aegis/owner/accounts/{account_id}")
+def account_owner(account_id: str):
+    """Tells the gateway whose account this is. Null: there is no such account."""
+    found = db.execute("SELECT owner FROM accounts WHERE id = ?", (account_id,)).fetchone()
+    return {"owner": found["owner"] if found else None}
+
+
 @app.get("/api/v1/branches")
 async def branches():
     return [{"id": "br-1", "city": "Islamabad"}, {"id": "br-2", "city": "Lahore"}]

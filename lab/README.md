@@ -7,7 +7,7 @@ A fictional bank used to test the platform.
 | Folder | Content |
 |---|---|
 | `vulnerable_apis` | Customer and admin APIs with planted weaknesses |
-| `secured_apis` | The same APIs, with their own checks behind the gateway |
+| `secured_apis` | The same APIs, with their own checks behind the gateway. They also tell the gateway who owns an account |
 | `synthetic_data` | Invented customers and accounts |
 | `token_issuer.py` | Signs any token it is asked to. Stands in for Keycloak until G2, and for tests after that |
 | `specs` | OpenAPI documents registered with the platform |

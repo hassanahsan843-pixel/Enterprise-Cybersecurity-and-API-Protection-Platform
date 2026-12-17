@@ -16,7 +16,7 @@ A 403 alone proves little, so each scenario checks:
 
 1. the attack **works** when sent straight to the vulnerable bank (where the bank has that weakness),
 2. the gateway gives the expected status,
-3. the backend's own counter shows it received **nothing**,
+3. the backend's own counter shows it received **nothing** (or exactly one request, where the reply decides),
 4. the security event has the right reason code.
 
 Scenarios are in [scenarios.yaml](../lab/attack_simulator/scenarios.yaml). Further checks, such as revocation and approval, are in [the simulator](../lab/attack_simulator/__main__.py). Together they cover all G1 scenarios in the specification, from reading another customer's account to server-side request forgery.
@@ -31,6 +31,8 @@ Scenarios are in [scenarios.yaml](../lab/attack_simulator/scenarios.yaml). Furth
 - Policy approval is tested against the database directly, without the application.
 - Audit entries are altered and deleted with the database owner's account, and verification finds it.
 
+- The route server never gives Envoy a loopback, metadata or platform address, even if its own list would allow it. In the running platform, a backend that points at the control plane is never connected.
+
 ## Login
 
 The simulator logs in through the real Keycloak pages. These attempts are refused: a wrong code, no second factor, a code used twice or in another browser, an account without an invitation, a changed redirect address, a login without PKCE, and a password sent directly to the token endpoint.
@@ -43,8 +45,13 @@ Both gateways refused a revoked token, then all tokens of a user, within 1.8 sec
 
 ## Load
 
-Measured for G1. With the signed assertion added in G2a, 200 requests per second gave 2.7 / 4.4 ms, no slower than before.
+The table was measured for G1. Single later runs at 200 requests per second, p50 / p95 through the gateway:
 
+| After | Result |
+|---|---|
+| G2a, signed assertion | 2.7 / 4.4 ms |
+| G2b, login | 3.0 / 5.0 ms |
+| G2c, policy engine and reply inspection | 3.8 / 6.4 ms |
 
 One laptop runs the clients, gateway, database and backend together, so these numbers show overhead, **not capacity**. Each rate ran for 30 seconds, once.
 
@@ -63,4 +70,7 @@ Up to 500 requests per second the gateway adds about 2 ms at the median and 3 ms
 | Load test | 1 in 16,000 requests got a 503 when the bank closed an idle connection as Envoy reused it | Envoy drops idle connections first |
 | Outage test | With Redis down, a decision took 0.9 s, close to Envoy's 1 s limit | 75 ms budget and a short pause after repeated failures |
 | Event data | Requests refused by Envoy could leave an event with no reason | Only the access log records them, and the database requires a reason |
+| Attack test | Masked replies became a 500, because `content-length` still described the original | The gateway sends the new length |
+| Attack test | After an upgrade, Envoy used old addresses that now belonged to another bank | Envoy reconnects to the route server within about a second; the rest is a [known limit](architecture.md#known-limits) |
+| Attack test | A reply too large to inspect was refused but recorded as allowed | Recorded as `RESPONSE_TOO_LARGE` or `RESPONSE_INCOMPLETE` |
 | Review | An abandoned upload was recorded as allowed | Recorded as `BODY_INCOMPLETE` |

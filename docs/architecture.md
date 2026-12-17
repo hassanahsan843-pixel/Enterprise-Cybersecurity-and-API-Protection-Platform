@@ -5,6 +5,9 @@ flowchart LR
   client([Client]) -->|HTTP| envoy[Envoy]
   envoy <-->|"ext_proc: may this pass?"| gw["Gateway ×2 (Go)"]
   envoy -->|only if allowed| bank[(Backend APIs)]
+  gw -.->|"who owns this? (through Envoy)"| bank
+  routes[Route server] -->|checked addresses| envoy
+  cp --> routes
   gw <-->|shared counters| redis[(Redis)]
   gw -->|event batches| pg[(PostgreSQL)]
   gw -->|polls every 2 s| cp[Control plane, FastAPI]
@@ -16,6 +19,7 @@ flowchart LR
 |---|---|---|
 | Envoy | Parses HTTP, refuses ambiguous requests, holds each request until the verdict | Choose a backend by itself |
 | Gateway | Decides. Keeps policies in memory, so a decision needs only Redis | Trust a client header for tenant, address or backend |
+| Route server | Resolves backend names and gives Envoy only permitted addresses | Listen on the network |
 | Control plane | Tenants, APIs, specifications, policies, keys, events | Take part in live traffic |
 | PostgreSQL | Stores everything; row-level security separates tenants | Rely on the application to filter |
 | Redis | Rate limit counters | Hold anything that must survive |
@@ -30,10 +34,12 @@ Checks run in this order, cheapest first, and stop at the first failure.
 4. **Route** from the OpenAPI document; undocumented means 404
 5. **Address rules**
 6. **Credentials**: signature, issuer, audience, type and expiry, or an API key
-7. **Authorization**: a policy must allow the role and match the object to a token claim
+7. **Authorization**: a policy must allow the role and the caller's attributes
 8. **Rate limit**, shared by all replicas
 9. **Parameters and body** against the schema; undeclared fields are refused
-10. **Event** with a reason code; the client sees only a status and a request ID
+10. **Ownership** of the object: from the token, by asking the backend, or from the reply ([ADR 0008](adr/0008-authorization-depth.md))
+11. **Reply fields** are removed or masked where a policy says so
+12. **Event** with a reason code; the client sees only a status and a request ID
 
 The gateway sets `x-aegis-upstream`, and Envoy routes by that header alone. Without a decision there is no route, so a gateway failure cannot open access.
 
@@ -46,8 +52,9 @@ Operators log in through Keycloak with a password and a one-time code. Our own d
 ## Changing a policy
 
 1. Someone proposes a version. Nothing changes yet. Switching a policy off is a version too.
-2. A **different** administrator approves that exact content, identified by its hash.
-3. The version is activated. Gateways enforce it within seconds.
+2. Optionally, a dry run shows what it would have done to recent requests.
+3. A **different** administrator approves that exact content, identified by its hash.
+4. The version is activated. Gateways enforce it within seconds.
 
 Versions never change. Returning to old content creates a new version that needs approval again. These rules are database constraints, so a fault in the application cannot skip them.
 
@@ -60,9 +67,9 @@ Every administrative change is written to an audit log in which each entry conta
 | Network | Members | Reachable from the host |
 |---|---|---|
 | `edge` | Clients, Envoy | Port 18080 |
-| `core` | Envoy, gateway, control plane, PostgreSQL, Redis, token issuer, Keycloak | Ports 18000 and 18081 |
+| `core` | Envoy, gateway, route server, control plane, PostgreSQL, Redis, token issuer, Keycloak | Ports 18000 and 18081 |
 | `identity` | Keycloak and its database | None |
-| `lab` | Envoy, backends, token issuer; no internet route | No |
+| `lab` | Envoy, route server, backends, token issuer; no internet route | No |
 
 ## When something stops
 
@@ -72,6 +79,8 @@ Every administrative change is written to an audit log in which each entry conta
 | Control plane, PostgreSQL | Enforcement continues, also after a gateway restart. Events wait in memory |
 | Gateway | Every request fails, public ones included |
 | Control plane, for over an hour | Critical routes return 503, because policies can no longer be confirmed. Others continue |
+| Route server | Known backends keep working. New ones, and changed addresses, wait |
+| Backend | Its own routes fail. Requests that need an ownership answer are refused with 503 |
 | Keycloak | Nobody can log in. Running sessions stop after 15 minutes. Gateways are not affected |
 | Token issuer | Known signing keys keep working |
 
@@ -87,7 +96,8 @@ The control plane checks a policy against the imported specifications before act
 - The lab's operators share one password and one-time code secret. They are fictional; never reuse this setup.
 - Keycloak's administration pages are reachable on the developer's machine. They must not be in production.
 - Someone who controls the database owner account can rewrite the whole audit chain. Detecting that needs a copy kept elsewhere (G6).
-- Object rules compare a path or body value with a token claim. Ownership lookups come in G2c.
-- Responses are not inspected, except that backend errors are replaced. Field masking comes in G2c.
+- Replies are inspected only on routes with a `response` policy or a reply rule, and only as uncompressed JSON up to 128 KB. Larger or other replies on those routes are refused.
+- When a server's address is reused, requests can reach the wrong backend for a few seconds. Backends that check the assertion refuse them. TLS with verified names closes this in G7.
+- A dry run covers at most the latest 5,000 requests, and cannot repeat decisions that depend on a token or body.
 - Only OpenAPI 3.0 and JSON bodies up to 64 KB. Schemas using `allOf`, `anyOf` or `oneOf` keep undeclared fields unless they say `additionalProperties: false`.
 - Events waiting in memory are lost if a gateway crashes. Kafka comes in G3.

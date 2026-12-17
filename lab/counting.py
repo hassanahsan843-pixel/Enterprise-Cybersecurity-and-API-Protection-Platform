@@ -8,7 +8,8 @@ def count_requests(app: FastAPI) -> None:
 
     @app.middleware("http")
     async def count(request, call_next):
-        if not request.url.path.startswith("/_lab/"):
+        # Ownership questions come from the gateway, not from a client.
+        if not request.url.path.startswith(("/_lab/", "/_aegis/")):
             app.state.seen += 1
         return await call_next(request)
 

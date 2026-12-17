@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -28,6 +29,7 @@ import (
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/bundle"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/engine"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/events"
+	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/owners"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/proxy"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/ratelimit"
 )
@@ -38,11 +40,21 @@ const (
 )
 
 func main() {
-	if len(os.Args) == 2 && os.Args[1] == "healthcheck" {
+	start := run
+	switch command := strings.Join(os.Args[1:], " "); command {
+	case "":
+	case "routes":
+		start = runRoutes
+	case "healthcheck":
 		os.Exit(healthcheck())
+	case "healthcheck routes":
+		os.Exit(routesHealthcheck())
+	default:
+		slog.Error("unknown command", "command", command)
+		os.Exit(2)
 	}
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
-	if err := run(); err != nil {
+	if err := start(); err != nil {
 		slog.Error("gateway stopped", "error", err)
 		os.Exit(1)
 	}
@@ -130,6 +142,7 @@ func run() error {
 	server := grpc.NewServer(grpc.MaxConcurrentStreams(10_000))
 	extprocv3.RegisterExternalProcessorServer(server, &proxy.Server{
 		Engine: &engine.Engine{
+			Owners:   owners.New(env("AEGIS_OWNER_SOCKET", "/run/aegis/owners.sock"), signer.OwnerLookup),
 			Snapshot: policies.Snapshot, Stale: policies.Stale, Verifier: verifier, Limiter: ratelimit.New(rdb),
 			Flood: ratelimit.NewLocal(), FloodRate: rate.Limit(flood), FloodBurst: flood * 2,
 		},
@@ -146,6 +159,7 @@ func run() error {
 			w.WriteHeader(http.StatusServiceUnavailable)
 		}
 	})
+	mux.Handle("POST /replay", replay(token))
 	admin := &http.Server{Addr: adminAddr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	failed := make(chan error, 2)
 	go func() { failed <- admin.ListenAndServe() }()

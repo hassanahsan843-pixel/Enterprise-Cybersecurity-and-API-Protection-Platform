@@ -1,6 +1,16 @@
 # The enforcement point. ADR 0001 explains the choices that look unusual.
 admin:
   address: { socket_address: { address: 127.0.0.1, port_value: 9901 } }
+node: { id: edge, cluster: edge }
+dynamic_resources:
+  ads_config:
+    api_type: GRPC
+    transport_api_version: V3
+    grpc_services:
+      # Reconnect quickly (the default waits up to 30s). Until then an address
+      # may already belong to another backend.
+      - envoy_grpc: { cluster_name: routes, retry_policy: { retry_back_off: { base_interval: 0.25s, max_interval: 1s } } }
+  cds_config: { ads: {}, resource_api_version: V3 }
 overload_manager:
   resource_monitors:
     - name: envoy.resource_monitors.global_downstream_max_connections
@@ -63,6 +73,7 @@ static_resources:
                           # Clients may not speak for the gateway.
                           - remove: x-aegis-upstream
                           - remove: x-aegis-decision
+                          - remove: x-aegis-assertion
                   - name: envoy.filters.http.ext_proc
                     typed_config:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor
@@ -72,6 +83,27 @@ static_resources:
                       allow_mode_override: true
                       request_attributes: [source.address]
                       processing_mode: { request_header_mode: SEND, response_header_mode: SEND }
+                  - name: envoy.filters.http.router
+                    typed_config: { "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router }
+    # The gateway asks backends who owns an object. A socket instead of a port,
+    # because this listener makes no decisions of its own.
+    - name: owners
+      address: { pipe: { path: /run/aegis/owners.sock, mode: 438 } } # 0666
+      filter_chains:
+        - filters:
+            - name: envoy.filters.network.http_connection_manager
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                stat_prefix: owners
+                route_config:
+                  virtual_hosts:
+                    - name: all
+                      domains: ["*"]
+                      routes:
+                        - match: { prefix: "/_aegis/owner/" }
+                          route: { cluster_header: x-aegis-upstream, timeout: 0.4s }
+                          request_headers_to_remove: [x-aegis-upstream]
+                http_filters:
                   - name: envoy.filters.http.router
                     typed_config: { "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router }
   clusters:
@@ -88,47 +120,14 @@ static_resources:
       load_assignment:
         cluster_name: gateway
         endpoints: [{ lb_endpoints: [{ endpoint: { address: { socket_address: { address: gateway, port_value: 9000 } } } }] }]
-    - name: bank-a-customer
-      type: STRICT_DNS
+    # Where backends are. No network port; see ADR 0008.
+    - name: routes
+      type: STATIC
       connect_timeout: 1s
-      typed_extension_protocol_options: # drop idle connections before the backend does (5s)
+      typed_extension_protocol_options:
         envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
           "@type": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
-          common_http_protocol_options: { idle_timeout: 3s }
-          explicit_http_config: { http_protocol_options: {} }
+          explicit_http_config: { http2_protocol_options: { connection_keepalive: { interval: 10s, timeout: 5s } } }
       load_assignment:
-        cluster_name: bank-a-customer
-        endpoints: [{ lb_endpoints: [{ endpoint: { address: { socket_address: { address: bank-a-customer, port_value: 8000 } } } }] }]
-    - name: bank-a-admin
-      type: STRICT_DNS
-      connect_timeout: 1s
-      typed_extension_protocol_options: # drop idle connections before the backend does (5s)
-        envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
-          "@type": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
-          common_http_protocol_options: { idle_timeout: 3s }
-          explicit_http_config: { http_protocol_options: {} }
-      load_assignment:
-        cluster_name: bank-a-admin
-        endpoints: [{ lb_endpoints: [{ endpoint: { address: { socket_address: { address: bank-a-admin, port_value: 8000 } } } }] }]
-    - name: bank-b-customer
-      type: STRICT_DNS
-      connect_timeout: 1s
-      typed_extension_protocol_options: # drop idle connections before the backend does (5s)
-        envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
-          "@type": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
-          common_http_protocol_options: { idle_timeout: 3s }
-          explicit_http_config: { http_protocol_options: {} }
-      load_assignment:
-        cluster_name: bank-b-customer
-        endpoints: [{ lb_endpoints: [{ endpoint: { address: { socket_address: { address: bank-b-customer, port_value: 8000 } } } }] }]
-    - name: bank-b-admin
-      type: STRICT_DNS
-      connect_timeout: 1s
-      typed_extension_protocol_options: # drop idle connections before the backend does (5s)
-        envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
-          "@type": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
-          common_http_protocol_options: { idle_timeout: 3s }
-          explicit_http_config: { http_protocol_options: {} }
-      load_assignment:
-        cluster_name: bank-b-admin
-        endpoints: [{ lb_endpoints: [{ endpoint: { address: { socket_address: { address: bank-b-admin, port_value: 8000 } } } }] }]
+        cluster_name: routes
+        endpoints: [{ lb_endpoints: [{ endpoint: { address: { pipe: { path: /run/aegis/routes.sock } } } }] }]
