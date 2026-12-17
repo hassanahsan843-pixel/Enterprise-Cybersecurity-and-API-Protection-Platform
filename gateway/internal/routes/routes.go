@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	clusterv3 "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
@@ -52,6 +53,7 @@ type Server struct {
 	refused map[string]bool // already logged
 	version int64
 	current string
+	names   atomic.Pointer[map[netip.Addr][]string]
 }
 
 // Every Envoy gets the same configuration.
@@ -118,7 +120,25 @@ func (s *Server) update(ctx context.Context) error {
 		slices.SortFunc(known[u], netip.Addr.Compare)
 	}
 	s.known, s.refused = known, refused
+	byAddress := map[netip.Addr][]string{}
+	for u, addresses := range known {
+		for _, a := range addresses {
+			byAddress[a] = append(byAddress[a], u.Name)
+		}
+	}
+	for _, list := range byAddress {
+		slices.Sort(list)
+	}
+	s.names.Store(&byAddress)
 	return s.publish(ctx, snap.Upstreams)
+}
+
+// Backends returns the names of the backends at an address.
+func (s *Server) Backends(a netip.Addr) []string {
+	if names := s.names.Load(); names != nil {
+		return (*names)[a]
+	}
+	return nil
 }
 
 func (s *Server) permitted(a netip.Addr) bool {

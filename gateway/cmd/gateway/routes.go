@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -12,9 +13,11 @@ import (
 	"syscall"
 	"time"
 
+	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
 	"google.golang.org/grpc"
 
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/bundle"
+	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/egress"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/routes"
 )
 
@@ -30,6 +33,17 @@ func routesHealthcheck() int {
 	return 0
 }
 
+func networks(name string) (out []netip.Prefix, err error) {
+	for _, text := range strings.Fields(strings.ReplaceAll(os.Getenv(name), ",", " ")) {
+		p, err := netip.ParsePrefix(text)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		out = append(out, p)
+	}
+	return out, nil
+}
+
 // runRoutes is a separate process because it must resolve names on the
 // backends' network, where the decision engine has no business.
 func runRoutes() error {
@@ -37,13 +51,16 @@ func runRoutes() error {
 	if err != nil {
 		return err
 	}
-	var allowed []netip.Prefix
-	for _, text := range strings.Split(os.Getenv("AEGIS_UPSTREAM_NETWORKS"), ",") {
-		p, err := netip.ParsePrefix(strings.TrimSpace(text))
-		if err != nil {
-			return fmt.Errorf("AEGIS_UPSTREAM_NETWORKS: %w", err)
-		}
-		allowed = append(allowed, p)
+	allowed, err := networks("AEGIS_UPSTREAM_NETWORKS")
+	if err != nil {
+		return err
+	}
+	if len(allowed) == 0 {
+		return errors.New("AEGIS_UPSTREAM_NETWORKS is empty")
+	}
+	lab, err := networks("AEGIS_EGRESS_LAB_NETWORKS")
+	if err != nil {
+		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -73,6 +90,9 @@ func runRoutes() error {
 		Reserved: strings.Fields(os.Getenv("AEGIS_RESERVED_HOSTS")),
 	}
 	s.Register(ctx, server)
+	extprocv3.RegisterExternalProcessorServer(server, &egress.Server{
+		Snapshot: config.Snapshot, Backends: s.Backends, Resolver: net.DefaultResolver, Lab: lab,
+	})
 	go s.Run(ctx)
 	go func() { <-ctx.Done(); server.Stop() }()
 	slog.Info("route server started")

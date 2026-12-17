@@ -216,7 +216,7 @@ def unit() -> None:
         "docker", "run", "--rm", "--network", "aegis_core", "--network", "aegis_events",
         "-e", "TEST_KAFKA_ADDR=kafka:9092", "-e", "TEST_KAFKA_ADMIN", "-e", "TEST_KAFKA_GATEWAY",
         "-e", "TEST_KAFKA_PROCESSOR", "-e", "TEST_KAFKA_DETECTOR", "-v", f"{ROOT / 'gateway'}:/src", "-w", "/src",
-        "-v", "aegis-gocache:/go", "-e", "GOCACHE=/go/cache", "-e", "TEST_REDIS_ADDR=redis:6379",
+        "-v", "aegis-gocache:/go", "-e", "GOCACHE=/go/cache", "-e", "GOFLAGS=-tags=no_fs_access", "-e", "TEST_REDIS_ADDR=redis:6379",
         "-e", "TEST_REDIS_PASSWORD", "-e", "TEST_EVENTS_URL", GO,
         "sh", "-c", "go mod tidy -diff && go vet ./... && go test ./...",
     )  # fmt: skip

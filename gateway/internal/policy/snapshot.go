@@ -32,13 +32,15 @@ type Snapshot struct {
 	tenants   map[string]*Tenant // by ID
 	hosts     map[string]*Tenant
 	issuers   map[string]*Tenant
+	owners    map[string]*Tenant // by upstream
 }
 
 type Tenant struct {
 	ID, Slug    string
 	Issuers     map[string]Issuer
 	Credentials map[string]Credential
-	revoked     map[string]int64 // latest time, by kind and value
+	revoked     map[string]int64        // latest time, by kind and value
+	egress      map[string][]EgressRule // by upstream
 	spec        TenantSpec
 	root        *node
 }
@@ -58,6 +60,8 @@ type Route struct {
 	Flows  []Flow
 	// Steps are flow policies that wait for this route to succeed.
 	Steps []Step
+	// Firewall names the policies that ask for an inspection.
+	Firewall []string
 	// Authz is the grants in the form the authorization policy reads.
 	Authz ast.Value
 	// ChecksReply is set when a grant depends on the backend's reply.
@@ -112,6 +116,13 @@ type Step struct {
 	Within   time.Duration
 }
 
+// EgressRule lists where a backend may connect to.
+type EgressRule struct {
+	PolicyID string
+	Monitor  bool
+	Hosts    map[string][]uint16
+}
+
 type IPRule struct {
 	PolicyID  string
 	Monitor   bool
@@ -134,6 +145,18 @@ type node struct {
 // ByHost returns the tenant that owns a host name, or nil.
 func (s *Snapshot) ByHost(host string) *Tenant { return s.hosts[host] }
 
+// Egress returns the outbound rules for a backend. Only policies of the tenant
+// that owns the backend count.
+func (s *Snapshot) Egress(upstream string) []EgressRule {
+	if t := s.owners[upstream]; t != nil {
+		return t.egress[upstream]
+	}
+	return nil
+}
+
+// Owner returns the tenant that a backend belongs to, or nil.
+func (s *Snapshot) Owner(upstream string) *Tenant { return s.owners[upstream] }
+
 // ByIssuer returns the tenant that owns a token issuer, or nil.
 func (s *Snapshot) ByIssuer(iss string) *Tenant { return s.issuers[iss] }
 
@@ -143,7 +166,7 @@ func (s *Snapshot) ByIssuer(iss string) *Tenant { return s.issuers[iss] }
 // a broken policy cannot delay a revocation. With no previous version the
 // tenant is not served.
 func Compile(b *Bundle, prev *Snapshot) (*Snapshot, error) {
-	s := &Snapshot{Seq: b.Seq, Version: b.Version, tenants: map[string]*Tenant{}, hosts: map[string]*Tenant{}, issuers: map[string]*Tenant{}}
+	s := &Snapshot{Seq: b.Seq, Version: b.Version, tenants: map[string]*Tenant{}, hosts: map[string]*Tenant{}, issuers: map[string]*Tenant{}, owners: map[string]*Tenant{}}
 	var problems []error
 	for _, spec := range b.Tenants {
 		t, err := compileTenant(spec)
@@ -158,6 +181,9 @@ func Compile(b *Bundle, prev *Snapshot) (*Snapshot, error) {
 		}
 		s.tenants[t.ID] = t
 		s.Upstreams = append(s.Upstreams, t.spec.Upstreams...)
+		for _, u := range t.spec.Upstreams {
+			s.owners[u.Name] = t
+		}
 		for _, h := range t.spec.Hosts {
 			s.hosts[strings.ToLower(h)] = t
 		}
@@ -169,7 +195,7 @@ func Compile(b *Bundle, prev *Snapshot) (*Snapshot, error) {
 }
 
 func compileTenant(spec TenantSpec) (*Tenant, error) {
-	t := &Tenant{ID: spec.ID, Slug: spec.Slug, spec: spec, root: &node{}}
+	t := &Tenant{ID: spec.ID, Slug: spec.Slug, spec: spec, root: &node{}, egress: map[string][]EgressRule{}}
 	t.setIdentities(spec)
 	var routes []*Route
 	for _, api := range spec.APIs {
@@ -184,6 +210,12 @@ func compileTenant(spec TenantSpec) (*Tenant, error) {
 		routes = append(routes, r...)
 	}
 	for _, p := range spec.Policies {
+		if p.Definition.Type == "egress" {
+			if err := t.allowOutbound(p); err != nil {
+				return nil, fmt.Errorf("policy %s: %w", p.Name, err)
+			}
+			continue
+		}
 		if err := attach(p, routes); err != nil {
 			return nil, fmt.Errorf("policy %s: %w", p.Name, err)
 		}
@@ -202,6 +234,24 @@ func compileTenant(spec TenantSpec) (*Tenant, error) {
 		}
 	}
 	return t, nil
+}
+
+func (t *Tenant) allowOutbound(p PolicySpec) error {
+	d := p.Definition
+	if d.Mode != "enforce" && d.Mode != "monitor" {
+		return fmt.Errorf("unknown mode %q", d.Mode)
+	}
+	rule := EgressRule{PolicyID: p.ID, Monitor: d.Mode == "monitor", Hosts: map[string][]uint16{}}
+	for _, to := range d.Destinations {
+		rule.Hosts[to.Host] = append(rule.Hosts[to.Host], to.Ports...)
+	}
+	if len(rule.Hosts) == 0 || len(d.Upstreams) == 0 {
+		return errors.New("egress needs upstreams and destinations")
+	}
+	for _, u := range d.Upstreams {
+		t.egress[u] = append(t.egress[u], rule)
+	}
+	return nil
 }
 
 func (t *Tenant) setIdentities(spec TenantSpec) {
@@ -373,6 +423,11 @@ func attach(p PolicySpec, routes []*Route) error {
 			rule.Prefixes = append(rule.Prefixes, prefix)
 		}
 		apply = func(r *Route) error { r.IPs = append(r.IPs, rule); return nil }
+	case "waf":
+		if !monitor {
+			return errors.New("the firewall can only watch")
+		}
+		apply = func(r *Route) error { r.Firewall = append(r.Firewall, p.ID); return nil }
 	case "risk":
 		rule := RiskRule{PolicyID: p.ID, Monitor: monitor, ACR: d.ACRValues}
 		for at, out := range map[*int]*int{d.ChallengeAt: &rule.ChallengeAt, d.BlockAt: &rule.BlockAt} {

@@ -13,6 +13,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 
+	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/egress"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/events"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/policy"
 )
@@ -32,6 +33,7 @@ type AccessLog struct {
 }
 
 func (a *AccessLog) StreamAccessLogs(stream accesslogv3.AccessLogService_StreamAccessLogsServer) error {
+	log := ""
 	for {
 		msg, err := stream.Recv()
 		if errors.Is(err, io.EOF) {
@@ -40,7 +42,14 @@ func (a *AccessLog) StreamAccessLogs(stream accesslogv3.AccessLogService_StreamA
 		if err != nil {
 			return err
 		}
+		if id := msg.GetIdentifier(); id != nil {
+			log = id.GetLogName() // only the first message has it
+		}
 		for _, entry := range msg.GetHttpLogs().GetLogEntry() {
+			if log == "egress" {
+				a.outbound(entry)
+				continue
+			}
 			a.observe(entry)
 		}
 	}
@@ -97,4 +106,52 @@ func (a *AccessLog) observe(e *datav3.HTTPAccessLogEntry) {
 		}
 	}
 	a.Sink.Emit(ev)
+}
+
+// outbound records a connection that a backend wanted to open. The decision was
+// made by the route server, which has no access to the event stream.
+func (a *AccessLog) outbound(e *datav3.HTTPAccessLogEntry) {
+	common := e.GetCommonProperties()
+	method := corev3.RequestMethod_name[int32(e.GetRequest().GetRequestMethod())]
+	code := int(e.GetResponse().GetResponseCode().GetValue())
+	// A tunnel is reported when it opens, so that a long one is seen at once.
+	if method == "CONNECT" && code == 200 && common.GetAccessLogType() != datav3.AccessLogType_DownstreamTunnelSuccessfullyEstablished {
+		return
+	}
+	decision := common.GetMetadata().GetFilterMetadata()[egress.Namespace].GetFields()
+	text := func(name string) string { return decision[name].GetStringValue() }
+	ev := events.Event{
+		SchemaVersion: 1, EventID: newID(), OccurredAt: time.Now().UTC(), EventType: "EGRESS_VIOLATION", Severity: "HIGH", Action: "BLOCKED",
+		ReasonCode: text("reason"), HTTPMethod: method, Path: events.Clean(text("destination"), 1024), StatusCode: code,
+		RequestID: newID().String(), GatewayID: a.GatewayID, PolicyID: events.Ptr(text("policy")),
+	}
+	switch ev.ReasonCode {
+	case egress.Allowed:
+		ev.EventType, ev.Severity, ev.Action = "REQUEST_ALLOWED", "INFO", "ALLOWED"
+	case egress.Forbidden:
+		ev.Severity = "CRITICAL"
+	case egress.Unresolved:
+		ev.EventType, ev.Severity = "GATEWAY_ERROR", "LOW"
+	case "":
+		// Envoy refused it by itself, or could not ask.
+		_, ev.ReasonCode = classify(e.GetResponse().GetResponseCodeDetails(), false)
+		ev.EventType, ev.Path = "GATEWAY_ERROR", events.Clean(e.GetRequest().GetAuthority(), 1024)
+	}
+	if start := common.GetStartTime(); start != nil {
+		ev.OccurredAt = start.AsTime()
+	}
+	if ip, err := netip.ParseAddr(common.GetDownstreamRemoteAddress().GetSocketAddress().GetAddress()); err == nil {
+		ev.SourceIP = events.Ptr(ip.Unmap().String())
+	}
+	if snap, upstream := a.Snapshot(), text("upstream"); snap != nil && upstream != "" {
+		ev.PrincipalKind, ev.PrincipalID = events.Ptr("backend"), &upstream
+		if t := snap.Owner(upstream); t != nil {
+			ev.TenantID = &t.ID
+		}
+	}
+	a.Sink.Emit(ev)
+	if decision["unlisted"].GetBoolValue() && ev.ReasonCode == egress.Allowed {
+		ev.EventID, ev.EventType, ev.Severity, ev.Action, ev.ReasonCode = newID(), "EGRESS_VIOLATION", "MEDIUM", "MONITORED", egress.NotAllowed
+		a.Sink.Emit(ev)
+	}
 }

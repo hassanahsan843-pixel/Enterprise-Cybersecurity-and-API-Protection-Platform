@@ -246,7 +246,12 @@ services:
       AEGIS_BUNDLE_PUBLIC_KEY: ${AEGIS_BUNDLE_PUBLIC_KEY:?}
       AEGIS_UPSTREAM_NETWORKS: 10.213.0.0/24
       AEGIS_RESERVED_HOSTS: envoy
-    networks: [core, lab]
+      # Addresses for documentation are closed in production. Here they are the
+      # lab's internet.
+      AEGIS_EGRESS_LAB_NETWORKS: 203.0.113.0/24
+    networks: [core, lab, outside]
+    # What an attacker's name server could answer for names we allow.
+    extra_hosts: ["metadata.partner.test:169.254.169.254", "database.partner.test:10.213.0.250"]
     volumes: [routes:/data, sockets:/run/aegis]
     read_only: true
     cap_drop: [ALL]
@@ -259,7 +264,7 @@ services:
     image: envoyproxy/envoy:v1.40.2@sha256:8de97e654644827d62afdbf7e1d3dc9fee01a8690d410dd1c63a30dc6b6cecbb
     command: [envoy, -c, /etc/envoy/envoy.yaml, --log-level, warn]
     # The only component that clients and backends both touch.
-    networks: [edge, core, lab]
+    networks: { edge: {}, core: {}, lab: { ipv4_address: 10.213.0.250 }, outside: {} }
     ports: ["127.0.0.1:18080:8080"]
     volumes: ["./gateway/envoy/envoy.yaml:/etc/envoy/envoy.yaml:ro", "sockets:/run/aegis"]
     depends_on: { gateway: { condition: service_healthy }, routes: { condition: service_healthy } }
@@ -270,9 +275,20 @@ services:
     command: [uvicorn, "lab.token_issuer:app", --host, 0.0.0.0, --port, "8000", --log-level, warning]
     networks: [core, lab]
 
+  # The lab's internet: a business partner, and a server of an attacker.
+  partner:
+    <<: *lab
+    command: [uvicorn, "lab.outside:app", --host, 0.0.0.0, --port, "8000", --log-level, warning]
+    networks: { outside: { aliases: [api.partner.test] } }
+  attacker:
+    <<: *lab
+    command: [uvicorn, "lab.outside:app", --host, 0.0.0.0, --port, "8000", --log-level, warning]
+    networks: { outside: { aliases: [collect.attacker.test] } }
+
   # Tenant A runs the vulnerable bank, tenant B the secured one.
   bank-a-customer:
     <<: *lab
+    environment: { HTTP_PROXY: "http://10.213.0.250:3128", HTTPS_PROXY: "http://10.213.0.250:3128", NO_PROXY: "issuer,bank-a-admin" }
     command: [uvicorn, "lab.vulnerable_apis.customer:app", --host, 0.0.0.0, --port, "8000", --log-level, warning]
   bank-a-admin:
     <<: *lab
@@ -291,7 +307,7 @@ services:
     <<: *lab
     profiles: [run]
     restart: "no"
-    networks: [edge, core, lab]
+    networks: [edge, core, lab, outside]
     environment:
       KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?}
       AEGIS_OIDC_CLIENT_SECRET: ${AEGIS_OIDC_CLIENT_SECRET:?}
@@ -347,6 +363,9 @@ networks:
   lab:
     internal: true # no route to the internet or the host
     ipam: { config: [{ subnet: 10.213.0.0/24 }] } # the only network backends may be in
+  outside:
+    internal: true
+    ipam: { config: [{ subnet: 203.0.113.0/24 }] } # reserved for documentation
 
 volumes:
   postgres:

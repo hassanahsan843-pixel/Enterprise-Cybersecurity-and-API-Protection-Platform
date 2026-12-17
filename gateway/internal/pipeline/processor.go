@@ -217,9 +217,11 @@ func (p *Processor) watchLag(ctx context.Context) {
 
 var (
 	reasonCode = regexp.MustCompile(`^[A-Z_]{1,64}$`)
+	ruleID     = regexp.MustCompile(`^[0-9]{1,10}$`)
+	principals = []string{"user", "api_key", "backend"}
 	allowedSet = map[string][]string{
 		"event_type": {"REQUEST_ALLOWED", "PROTOCOL_VIOLATION", "UNKNOWN_ENDPOINT", "AUTHENTICATION_FAILURE", "AUTHORIZATION_FAILURE",
-			"RATE_LIMIT_EXCEEDED", "SCHEMA_VIOLATION", "POLICY_BLOCK", "GATEWAY_ERROR"},
+			"RATE_LIMIT_EXCEEDED", "SCHEMA_VIOLATION", "POLICY_BLOCK", "GATEWAY_ERROR", "EGRESS_VIOLATION"},
 		"severity": {"INFO", "LOW", "MEDIUM", "HIGH", "CRITICAL"},
 		"action":   {"ALLOWED", "BLOCKED", "MONITORED"},
 	}
@@ -252,7 +254,7 @@ func Parse(data []byte) (e events.Event, err error) {
 			return e, errors.New("invalid " + name)
 		}
 	}
-	if e.PrincipalKind != nil && *e.PrincipalKind != "user" && *e.PrincipalKind != "api_key" {
+	if e.PrincipalKind != nil && !slices.Contains(principals, *e.PrincipalKind) {
 		return e, errors.New("invalid principal_kind")
 	}
 	if e.EventID == uuid.Nil || e.OccurredAt.IsZero() || !reasonCode.MatchString(e.ReasonCode) || e.GatewayID == "" {
@@ -270,6 +272,9 @@ func Parse(data []byte) (e events.Event, err error) {
 		if f.value != nil && len(*f.value) > f.limit {
 			return e, errors.New(name + " is too long")
 		}
+	}
+	if len(e.Rules) > 20 || slices.ContainsFunc(e.Rules, func(id string) bool { return !ruleID.MatchString(id) }) {
+		return e, errors.New("invalid rules")
 	}
 	if e.LatencyUS < 0 {
 		return e, errors.New("invalid latency_us")

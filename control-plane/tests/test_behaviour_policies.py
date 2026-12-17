@@ -107,3 +107,34 @@ async def test_no_dry_run(admin, reviewer):
     ).json()
     reply = await admin.post(f"{B}/policies/{made['id']}/versions/1/dry-run")
     assert reply.status_code == 422 and "monitor" in reply.text
+
+
+OUT = {"type": "egress", "upstreams": ["bank"], "destinations": [{"host": "api.partner.example"}]}
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {**OUT, "upstreams": []},
+        {**OUT, "destinations": []},
+        {**OUT, "destinations": [{"host": "8.8.8.8"}]},
+        {**OUT, "destinations": [{"host": "postgres"}]},
+        {**OUT, "destinations": [{"host": "*.partner.example"}]},
+        {**OUT, "destinations": [{"host": "API.partner.example"}]},
+        {**OUT, "destinations": [{"host": "api.partner.example\n"}]},
+        {**OUT, "destinations": [{"host": "api.partner.example", "ports": [0]}]},
+        {"type": "waf", "match": {"path": "/*"}, "mode": "enforce"},
+    ],
+)
+def test_outbound_and_firewall_refused(bad):
+    with pytest.raises(ValidationError):
+        Definition.model_validate(bad)
+
+
+async def test_outbound_rules_are_for_own_backends(admin, reviewer):
+    await register(admin, copy.deepcopy(PAY))
+    mine = [u["name"] for u in (await admin.get(f"{B}/upstreams")).json()]
+    assert (await activate(admin, reviewer, {**OUT, "upstreams": ["bank-of-others"]})).status_code == 422
+    reply = await activate(admin, reviewer, {**OUT, "upstreams": mine})
+    assert reply.status_code == 200, reply.text
+    assert (await activate(admin, reviewer, {"type": "waf", "match": {"path": "/*"}})).status_code == 200

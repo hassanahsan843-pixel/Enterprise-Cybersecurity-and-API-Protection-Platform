@@ -96,7 +96,7 @@ events = _t(
     _c("reason_code"), _c("source_ip"), _c("principal_kind"), _c("principal_id"), _c("api_id", Uuid),
     _c("route"), _c("http_method"), _c("path"), _c("status_code", Integer), _c("policy_id", Uuid),
     _c("request_id"), _c("gateway_id"), _c("latency_us", BigInteger),
-    _c("principal_roles", ARRAY(Text)),
+    _c("principal_roles", ARRAY(Text)), _c("rules", ARRAY(Text)),
 )  # fmt: skip
 rules = _t("detection_rules", _c("id"), _c("version", Integer), _c("definition", JSONB), _ts("updated_at"))
 rule_settings = _t(

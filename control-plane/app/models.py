@@ -204,9 +204,37 @@ class Flow(Strict):
         return self
 
 
+class Destination(Strict):
+    # A name, never an address: the last part cannot be a number.
+    host: Annotated[
+        str,
+        Field(max_length=253, pattern=r"^([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\.)+[a-z][a-z0-9-]{0,62}$"),
+    ]
+    ports: list[Annotated[int, Field(ge=1, le=65535)]] = Field([443], min_length=1, max_length=10)
+
+
+class Egress(Strict):
+    """Which outside servers these backends may connect to. Everything else is
+    refused, and internal addresses always are."""
+
+    type: Literal["egress"]
+    mode: Literal["enforce", "monitor"] = "enforce"
+    upstreams: list[Annotated[str, Field(min_length=1, max_length=63)]] = Field(min_length=1, max_length=20)
+    destinations: list[Destination] = Field(min_length=1, max_length=200)
+
+
+class Firewall(Strict):
+    """Runs the OWASP Core Rule Set over allowed requests. It can only watch."""
+
+    type: Literal["waf"]
+    mode: Literal["monitor"] = "monitor"
+    match: Match
+
+
 class Definition(RootModel):
     root: Annotated[
-        Authorization | RateLimit | Ip | ResponseFields | Risk | Flow, Field(discriminator="type")
+        Authorization | RateLimit | Ip | ResponseFields | Risk | Flow | Egress | Firewall,
+        Field(discriminator="type"),
     ]
 
 
@@ -281,14 +309,14 @@ class RuleSettingIn(Strict):
 
 class SuppressionIn(Strict):
     rule: Name
-    entity_kind: Literal["user", "api_key", "ip", "endpoint"]
+    entity_kind: Literal["user", "api_key", "ip", "endpoint", "backend"]
     entity_id: Annotated[str, Field(min_length=1, max_length=1100, pattern=r"^[^\x00]+$")]
     hours: Annotated[int, Field(ge=1, le=720)]
     reason: Annotated[str, Field(min_length=10, max_length=500)]
 
 
 class RiskResetIn(Strict):
-    entity_kind: Literal["user", "api_key", "ip"]
+    entity_kind: Literal["user", "api_key", "ip", "backend"]
     entity_id: Annotated[str, Field(min_length=1, max_length=256, pattern=r"^[^\x00]+$")]
     reason: Annotated[str, Field(min_length=10, max_length=500)]
 

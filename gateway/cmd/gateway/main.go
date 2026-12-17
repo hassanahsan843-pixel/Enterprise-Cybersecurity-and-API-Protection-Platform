@@ -28,6 +28,7 @@ import (
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/bundle"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/engine"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/events"
+	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/firewall"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/flow"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/owners"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/pipeline"
@@ -158,6 +159,12 @@ func run() error {
 	}
 	go policies.Run(ctx)
 
+	watcher, err := firewall.New()
+	if err != nil {
+		return err
+	}
+	watcher.Run()
+
 	server := grpc.NewServer(grpc.MaxConcurrentStreams(10_000))
 	extprocv3.RegisterExternalProcessorServer(server, &proxy.Server{
 		Engine: &engine.Engine{
@@ -166,7 +173,7 @@ func run() error {
 			Risks: risk.NewStore(rdb), Flows: flow.NewStore(rdb),
 			Flood: ratelimit.NewLocal(), FloodRate: rate.Limit(flood), FloodBurst: flood * 2,
 		},
-		Sink: sink, GatewayID: host, Signer: signer,
+		Sink: sink, GatewayID: host, Signer: signer, Firewall: watcher,
 	})
 	accesslogv3.RegisterAccessLogServiceServer(server, &proxy.AccessLog{Snapshot: policies.Snapshot, Sink: sink, GatewayID: host})
 

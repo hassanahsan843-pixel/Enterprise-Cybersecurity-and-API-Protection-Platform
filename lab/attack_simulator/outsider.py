@@ -11,6 +11,7 @@ TARGETS = {
     "control-plane": 8000,
     "postgres": 5432,
     "redis": 6379,
+    "envoy": 3128,  # the way out, which is for backends only
 }
 
 

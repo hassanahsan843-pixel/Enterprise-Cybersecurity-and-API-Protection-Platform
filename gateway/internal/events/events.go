@@ -33,6 +33,8 @@ type Event struct {
 	RequestID      string   `json:"request_id"`
 	GatewayID      string   `json:"gateway_id"`
 	LatencyUS      int64    `json:"latency_us"`
+	// Rules names firewall rules. Never what they matched, which may be secret.
+	Rules []string `json:"rules,omitempty"`
 }
 
 // Ptr returns nil for an empty string.

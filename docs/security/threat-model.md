@@ -29,7 +29,7 @@ Anonymous internet client; authenticated customer; malicious or careless tenant 
 | T11 | Tampering | Forged or replayed old policy bundle | Signature, increasing number, signed freshness | Proven |
 | T12 | Elevation | Administrator approves their own policy | Two-person rule in the database | Proven, including login with a second factor; that two accounts are two people is checked by the platform administrator |
 | T13 | Repudiation | Audit history altered | Append-only, hash chain, external copy | Chain proven; external copy planned (G6) |
-| T14 | Disclosure | SSRF through upstreams, OpenAPI `$ref`, scanner, webhooks | Address checks after DNS, allowlists | Proven for upstreams, including DNS changes, and for `$ref`; request schemas refuse unlisted webhook targets; egress control G3, scanner G4 |
+| T14 | Disclosure | SSRF through upstreams, OpenAPI `$ref`, scanner, webhooks | Address checks after DNS, allowlists | Proven for upstreams, including DNS changes, and for `$ref`; request schemas refuse unlisted webhook targets; outbound connections refused unless listed; scanner G4 |
 | T15 | Tampering | Stored XSS or spreadsheet formulas in event data | Escaping, CSP, safe exports | Planned (G6) |
 | T16 | Denial | Attacker locks out a victim using failures in their name | Risk attaches to source; step-up for accounts | Planned (G3) |
 | T17 | Tampering | Baseline poisoning | Slow updates, absolute limits, peers | Proven with simulated time |
@@ -54,6 +54,9 @@ Anonymous internet client; authenticated customer; malicious or careless tenant 
 | T36 | Elevation | A low risk score or a new login opens something forbidden | Risk runs after authorization and can only refuse | Proven |
 | T37 | Denial | Customers are refused because of others at their address | The address's risk is not used for callers who are logged in | Proven |
 | T38 | Tampering | Valid requests are combined to empty an account | Totals, recipients and steps counted atomically across gateways | Proven; counters are lost when Redis restarts |
+| T39 | Disclosure | A backend that was taken over sends data to an attacker | No route out except to listed names; alert after three attempts | Proven for other servers; not for misuse of a listed one |
+| T40 | Elevation | A listed name is pointed at an internal address | Address checked after the lookup, then pinned | Proven |
+| T41 | Tampering | The backend forges the proxy's decision | Decision travels as metadata, outside the request | Proven |
 
 ## Accepted limits
 

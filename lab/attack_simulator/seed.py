@@ -87,6 +87,7 @@ POLICIES = {
     ),
     # Only watches: the simulator attacks with the same customers all the time.
     "Risky callers": risk("/*", "monitor"),
+    "Known attack patterns": {"type": "waf", "match": {"path": "/*"}},
     "Blocked network": {
         "type": "ip",
         "match": {"path": "/*"},
@@ -98,6 +99,16 @@ POLICIES = {
 
 # Bank B keeps account lists out of its tokens, so its backend is asked.
 ASK_BANK = {"owner_of": "accounts", "claim": "customer_id"}
+# The partner's name server could one day answer with the last two.
+OUTBOUND = {"api.partner.test": 8000, "metadata.partner.test": 80, "database.partner.test": 5432}
+
+
+def outbound(*upstreams: str) -> dict:
+    places = [{"host": host, "ports": [port]} for host, port in OUTBOUND.items()]
+    return {"type": "egress", "upstreams": list(upstreams), "destinations": places}
+
+
+BANK_A = {"Outbound connections": outbound("bank-a-customer")}
 BANK_B = {
     "Customers read their own accounts": allow(
         ACCOUNT, ["GET"], ["customer"], [{"param": "account_id", **ASK_BANK}]
@@ -152,7 +163,7 @@ def tenant(slug: str) -> None:
         document = (SPECS / f"{part}.yaml").read_bytes()
         result = admin.post(f"/apis/{api['id']}/import-openapi", content=document).raise_for_status().json()
         print(f"{slug}: {part}-api registered with {result['endpoints']} endpoints")
-    wanted = POLICIES | (BANK_B if slug == "bank-b" else {})
+    wanted = POLICIES | (BANK_B if slug == "bank-b" else BANK_A)
     # After an upgrade, only policies that are new in the lab are missing.
     have = {p["name"] for p in admin.get("/policies").raise_for_status().json()}
     for name in wanted.keys() - have:

@@ -11,12 +11,12 @@
     "event_id": { "type": "string", "format": "uuid" },
     "tenant_id": { "type": ["string", "null"], "format": "uuid", "description": "Null when the host matched no tenant" },
     "occurred_at": { "type": "string", "format": "date-time" },
-    "event_type": { "enum": ["REQUEST_ALLOWED", "PROTOCOL_VIOLATION", "UNKNOWN_ENDPOINT", "AUTHENTICATION_FAILURE", "AUTHORIZATION_FAILURE", "RATE_LIMIT_EXCEEDED", "SCHEMA_VIOLATION", "POLICY_BLOCK", "GATEWAY_ERROR"] },
+    "event_type": { "enum": ["REQUEST_ALLOWED", "PROTOCOL_VIOLATION", "UNKNOWN_ENDPOINT", "AUTHENTICATION_FAILURE", "AUTHORIZATION_FAILURE", "RATE_LIMIT_EXCEEDED", "SCHEMA_VIOLATION", "POLICY_BLOCK", "GATEWAY_ERROR", "EGRESS_VIOLATION"] },
     "severity": { "enum": ["INFO", "LOW", "MEDIUM", "HIGH", "CRITICAL"] },
     "action": { "enum": ["ALLOWED", "BLOCKED", "MONITORED"] },
     "reason_code": { "type": "string", "pattern": "^[A-Z_]{1,64}$" },
     "source_ip": { "type": ["string", "null"], "maxLength": 64 },
-    "principal_kind": { "enum": ["user", "api_key", null] },
+    "principal_kind": { "enum": ["user", "api_key", "backend", null] },
     "principal_id": { "type": ["string", "null"], "maxLength": 256 },
     "principal_roles": { "type": ["array", "null"], "items": { "type": "string" }, "description": "Null when not recorded" },
     "api_id": { "type": ["string", "null"], "format": "uuid" },
@@ -27,6 +27,7 @@
     "policy_id": { "type": ["string", "null"], "format": "uuid" },
     "request_id": { "type": "string", "maxLength": 64 },
     "gateway_id": { "type": "string", "maxLength": 64 },
-    "latency_us": { "type": "integer", "minimum": 0, "description": "Time spent in gateway logic, not the backend" }
+    "latency_us": { "type": "integer", "minimum": 0, "description": "Time spent in gateway logic, not the backend" },
+    "rules": { "type": ["array", "null"], "maxItems": 20, "items": { "type": "string", "pattern": "^[0-9]{1,10}$" }, "description": "Firewall rules that matched, only for WAF_MATCH" }
   }
 }
