@@ -90,6 +90,18 @@ Tests with time under control cover expiry of the limits and scores that Redis l
 
 Apart from that request, the firewall matched nothing in the lab's traffic. The lab sends few kinds of requests, so this is **not a false alarm rate**.
 
+## Inventory
+
+| Test on the running platform | Result |
+|---|---|
+| A client asks the vulnerable bank for an endpoint that no specification mentions | 404 for the client; reported with its method, and an alert |
+| Paths that do not exist, and scanner noise | Not reported |
+| The other bank looks for the alert | Sees nothing |
+| The scanner tries PostgreSQL, Redis, Kafka, the gateways, Keycloak and the internet | No connection |
+| Security score of the vulnerable bank | 50 of 100, with the hidden endpoint among the causes |
+
+The lab has one hidden endpoint, and its backend answers `OPTIONS` in the usual way. This shows that the method works, **not how many it would find elsewhere**.
+
 ## Load
 
 The table was measured for G1. Single later runs at 200 requests per second, p50 / p95 through the gateway:
@@ -126,6 +138,7 @@ Up to 500 requests per second the gateway adds about 2 ms at the median and 3 ms
 | Attack test | A reply too large to inspect was refused but recorded as allowed | Recorded as `RESPONSE_TOO_LARGE` or `RESPONSE_INCOMPLETE` |
 | Attack test | The processor rejected events about broken HTTP framing, whose fields are empty | Fixed, and the event recovered from the dead letter topic |
 | Attack test | The processor refused events about backends, a kind it did not know | Fixed, and all 18 events recovered from the dead letter topic |
+| Attack test | An endpoint documented by a second API on the same backend was reported as undocumented | Every specification for that backend counts |
 | Review | A caller who kept retrying after a challenge could have raised the score that caused it | Refusals because of risk are never counted |
 | Attack test | Events that two gateways delivered out of order could hide the last step of an attack | Every time window the late event belongs to is checked |
 | Review | An abandoned upload was recorded as allowed | Recorded as `BODY_INCOMPLETE` |

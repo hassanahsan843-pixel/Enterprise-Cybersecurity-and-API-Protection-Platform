@@ -17,6 +17,8 @@ flowchart LR
   gw -->|polls every 2 s| cp[Control plane, FastAPI]
   cp <--> pg
   admin([Administrator]) --> cp
+  scan[Scanner] -->|fetches work, returns results| cp
+  scan -->|harmless questions| bank
 ```
 
 | Part | Job | Never does |
@@ -27,6 +29,7 @@ flowchart LR
 | Control plane | Tenants, APIs, specifications, policies, keys, events | Take part in live traffic |
 | Processor | Checks events and stores them | Decide about a request |
 | Detector | Finds attacks that span several requests, and scores risk | Give anyone access |
+| Scanner | Asks backends whether undocumented paths exist | Reach the database, Redis, Kafka or a gateway |
 | Kafka | Holds events until they are stored and analysed | Delay a request |
 | PostgreSQL | Stores everything; row-level security separates tenants | Rely on the application to filter |
 | Redis | Rate and flow counters, copies of risk scores | Hold anything that must survive |
@@ -100,6 +103,18 @@ The detector reads every event and applies [rules](../gateway/internal/detect/ru
 
 What a score does is decided by `risk` policies. The lab only records what they would do.
 
+## Inventory
+
+With discovery switched on for an API, the scanner checks paths that clients asked for and no specification mentions. Clients still get 404 ([ADR 0013](adr/0013-inventory-without-learning-mode.md)).
+
+| Under `/api/v1/apis/{id}` | Shows |
+|---|---|
+| `PUT /discovery` | Switches discovery on for 1 to 30 days, or off |
+| `GET /drift` | Documented endpoints that are used, unused or deprecated; undocumented ones that exist |
+| `GET /specifications/{version}/changes` | Operations added, removed or changed since the version before |
+| `GET /sensitive-data` | Fields that probably hold sensitive data |
+| `GET /posture` | Security score, what lowers it, how to improve it, and its history |
+
 ## Networks
 
 | Network | Members | Reachable from the host |
@@ -108,7 +123,8 @@ What a score does is decided by `risk` policies. The lab only records what they 
 | `core` | Envoy, gateway, route server, control plane, PostgreSQL, Redis, token issuer, Keycloak | Ports 18000 and 18081 |
 | `events` | Gateway, Kafka, processor, detector | None |
 | `identity` | Keycloak and its database | None |
-| `lab` | Envoy, route server, backends, token issuer; no internet route | No |
+| `scan` | Scanner, control plane | None |
+| `lab` | Envoy, route server, backends, token issuer, scanner; no internet route | No |
 | `outside` | Envoy, route server, a partner and an attacker's server: the lab's internet | No |
 
 ## When something stops
@@ -126,6 +142,7 @@ What a score does is decided by `risk` policies. The lab only records what they 
 | Backend | Its own routes fail. Requests that need an ownership answer are refused with 503 |
 | Keycloak | Nobody can log in. Running sessions stop after 15 minutes. Gateways are not affected |
 | Token issuer | Known signing keys keep working |
+| Scanner | No new finds. Nothing else is affected |
 
 ## Configuration safety
 
@@ -144,6 +161,8 @@ The control plane checks a policy against the imported specifications before act
 - A dry run covers at most the latest 5,000 requests, and cannot repeat decisions that depend on a token or body.
 - Only OpenAPI 3.0 and JSON bodies up to 64 KB. Schemas using `allOf`, `anyOf` or `oneOf` keep undeclared fields unless they say `additionalProperties: false`.
 - Outbound HTTPS is controlled by name and port only. Backends on one network can reach each other.
+- Discovery finds only paths that someone asked for, on backends that answer `OPTIONS` in the usual way.
+- The security score depends on how much the specification says, and its weights are judgement.
 - Risk thresholds are not calibrated until G5. Use monitor mode before enforcing them.
 - Flow limits start again from zero when Redis restarts, and count per caller, not per person.
 - Detection misses attackers who stay below every threshold or change address for each attempt.

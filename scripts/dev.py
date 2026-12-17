@@ -204,6 +204,7 @@ def unit() -> None:
     run("docker", "compose", "up", "-d", "--wait", "postgres", "redis", "kafka")
     # Control plane tests first: they also prepare the test database.
     run("docker", "compose", "run", "--rm", "--build", "control-plane-tests")
+    run("docker", "compose", "run", "--rm", "--build", "--no-deps", "scanner-tests")
     secret = dict(re.findall(r"^(\w+)=(.+)$", (ROOT / ".env").read_text(encoding="utf-8"), re.MULTILINE))
     # Passed to Docker by name, so the values are not printed.
     os.environ["TEST_REDIS_PASSWORD"] = secret["AEGIS_REDIS_PASSWORD"]
@@ -220,6 +221,24 @@ def unit() -> None:
         "-e", "TEST_REDIS_PASSWORD", "-e", "TEST_EVENTS_URL", GO,
         "sh", "-c", "go mod tidy -diff && go vet ./... && go test ./...",
     )  # fmt: skip
+
+
+# Runs inside the scanner: it may reach the control plane and backends, nothing else of ours.
+SCANNER_REACH = """
+import socket
+def open_(host, port):
+    try:
+        socket.create_connection((host, port), 2).close()
+        return True
+    except OSError:
+        return False
+closed = [("postgres", 5432), ("redis", 6379), ("kafka", 9092), ("gateway", 9002), ("gateway", 9001),
+          ("keycloak", 8080), ("identity-db", 5432), ("1.1.1.1", 443)]
+bad = [h for h, p in closed if open_(h, p)]
+bad += [h for h, p in (("control-plane", 8000), ("bank-a-customer", 8000)) if not open_(h, p)]
+print("FAIL" if bad else "PASS", " the scanner reaches only the control plane and backends", *bad)
+raise SystemExit(bool(bad))
+"""
 
 
 def attack() -> None:
@@ -241,6 +260,7 @@ def attack() -> None:
     print("PASS  only the edge, the control plane and the login are published, on 127.0.0.1", flush=True)
     simulate("attack")
     run("docker", "compose", "run", "--rm", "--no-deps", "outsider")
+    run("docker", "compose", "exec", "-T", "scanner", "python", "-c", SCANNER_REACH)
     run("docker", "compose", "stop", "bank-b-customer", "routes")
     simulate("degraded", "backend")
     simulate("degraded", "routes")

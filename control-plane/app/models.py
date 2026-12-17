@@ -315,6 +315,18 @@ class SuppressionIn(Strict):
     reason: Annotated[str, Field(min_length=10, max_length=500)]
 
 
+class DiscoveryIn(Strict):
+    # Zero ends it. Never open-ended, because it sends requests to the backend.
+    days: int = Field(ge=0, le=30)
+
+
+class ScanResult(Strict):
+    tenant_id: UUID
+    id: UUID
+    state: Literal["exists", "absent", "unclear", "unreachable"]
+    allow: list[Annotated[str, Field(pattern=r"^[A-Z]{1,20}$")]] = Field([], max_length=20)
+
+
 class RiskResetIn(Strict):
     entity_kind: Literal["user", "api_key", "ip", "backend"]
     entity_id: Annotated[str, Field(min_length=1, max_length=256, pattern=r"^[^\x00]+$")]

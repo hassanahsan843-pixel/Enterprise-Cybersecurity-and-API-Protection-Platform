@@ -19,7 +19,7 @@ COUNTABLE = {"distinct": ("string", "integer", "number"), "total": ("integer", "
 METHODS = ("get", "head", "post", "put", "patch", "delete", "options")
 
 
-def _resolve(doc: dict, value: dict) -> dict:
+def resolve(doc: dict, value: dict) -> dict:
     for _ in range(10):
         if "$ref" not in value:
             return value
@@ -32,10 +32,10 @@ def _resolve(doc: dict, value: dict) -> dict:
 
 def _required(doc: dict, body: dict) -> dict[str, str]:
     """Properties that every request must have, and their types."""
-    schema = _resolve(doc, body["content"]["application/json"]["schema"])
+    schema = resolve(doc, body["content"]["application/json"]["schema"])
     found = {}
     for name in schema.get("required", []) if body.get("required") else []:
-        value = _resolve(doc, schema.get("properties", {}).get(name, {}))
+        value = resolve(doc, schema.get("properties", {}).get(name, {}))
         if not value.get("nullable"):
             found[name] = value.get("type", "")
     return found
@@ -53,12 +53,12 @@ def routes(doc: dict) -> dict[tuple[str, str], dict[str, str] | None]:
                 continue
             body = item[method].get("requestBody")
             if body is not None:
-                content = _resolve(doc, body).get("content", {})
+                content = resolve(doc, body).get("content", {})
                 if set(content) != {"application/json"} or "schema" not in content["application/json"]:
                     raise HTTPException(
                         422, f"{method.upper()} {path}: only application/json bodies with a schema"
                     )
-            found[method.upper(), path] = None if body is None else _required(doc, _resolve(doc, body))
+            found[method.upper(), path] = None if body is None else _required(doc, resolve(doc, body))
     return found
 
 

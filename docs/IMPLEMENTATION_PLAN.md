@@ -753,6 +753,14 @@ Distributed tracing moves to G7, with the tools to view it. The request ID links
 
 **Gate:** a manifest lists every planted weakness; the scanner's findings are scored for detections and misses. The secured API yields no confirmed high findings. Unapproved targets are refused. Direct versus through-gateway comparison is published.
 
+Delivered in three parts:
+
+| Part | Build items | State |
+|---|---|---|
+| G4a | 1, 2 and 6, without a learning mode ([ADR 0013](adr/0013-inventory-without-learning-mode.md)) and without looking at real replies, which comes with G4b | Complete |
+| G4b | 3, and 4 and 5 for our own tests | Next |
+| G4c | ZAP, result merging and reports from 4 and 5 | |
+
 ### G5: ML
 
 **Build**

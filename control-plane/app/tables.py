@@ -5,6 +5,7 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     Column,
+    Date,
     FetchedValue,
     Integer,
     MetaData,
@@ -40,6 +41,7 @@ tenant_issuers = _t("tenant_issuers", _c("issuer"), _c("tenant_id", Uuid), _c("a
 apis = _t(
     "api_inventory", _id(), _c("tenant_id", Uuid), _c("name"), _c("upstream"), _c("owner_team"),
     _c("environment"), _c("classification"), _ts("created_at"), _ts("updated_at"),
+    Column("discovery_until", TIMESTAMP(timezone=True)),
 )  # fmt: skip
 specifications = _t(
     "api_specifications", _id(), _c("tenant_id", Uuid), _c("api_id", Uuid), _c("version", Integer),
@@ -106,6 +108,15 @@ rule_settings = _t(
 suppressions = _t(
     "suppressions", _id(), _c("tenant_id", Uuid), _c("rule"), _c("entity_kind"), _c("entity_id"),
     _c("reason"), _c("created_by"), _ts("created_at"), _ts("expires_at"),
+)  # fmt: skip
+observed = _t(
+    "observed_endpoints", _id(), _c("tenant_id", Uuid), _c("api_id", Uuid), _c("template"), _c("sample_path"),
+    _c("state"), _c("methods", ARRAY(Text)), _c("requests", BigInteger), _ts("first_seen"), _ts("last_seen"),
+    Column("checked_at", TIMESTAMP(timezone=True)),
+)  # fmt: skip
+snapshots = _t(
+    "posture_snapshots", _c("tenant_id", Uuid), _c("api_id", Uuid), Column("day", Date), _c("score", Integer),
+    _c("deductions", JSONB),
 )  # fmt: skip
 alerts = _t(
     "alerts", _id(), _c("tenant_id", Uuid), _c("rule"), _c("rule_version", Integer), _c("title"),

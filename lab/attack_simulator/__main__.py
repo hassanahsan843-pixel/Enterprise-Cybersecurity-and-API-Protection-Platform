@@ -6,6 +6,7 @@ import socket
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 from uuid import uuid4
 
 import httpx
@@ -136,13 +137,24 @@ def abandoned_upload(desk: dict[str, httpx.Client]) -> None:
     report("Client leaves while sending its body", problems, "nothing forwarded, event recorded")
 
 
-def no_unexplained_events(desk: dict[str, httpx.Client]) -> None:
-    """Every event must say why, and Envoy must not have answered uninspected."""
+UNEXPLAINED = {"", "UNINSPECTED", "PROCESSOR_FAILED", "BODY_UNEXPECTED"}
+
+
+def no_unexplained_events(desk: dict[str, httpx.Client], start: datetime) -> None:
+    """Every event must say why, and Envoy must not have answered uninspected.
+
+    Events from before `start` do not count: an earlier run may have stopped services on purpose.
+    """
     found = operator("platform-admin").get("/platform/events").raise_for_status().json()
     for analyst in desk.values():
         found += analyst.get("/events", params={"limit": 200}).raise_for_status().json()
-    bad = {e["reason_code"] for e in found} & {"", "UNINSPECTED", "PROCESSOR_FAILED", "BODY_UNEXPECTED"}
-    report("Every event has a known reason", [f"found {bad}"] if bad else [], f"{len(found)} events")
+        for reason in UNEXPLAINED:  # also among older events than the last 200
+            found += analyst.get("/events", params={"reason_code": reason}).raise_for_status().json()
+    found = [e for e in found if datetime.fromisoformat(e["occurred_at"]) >= start]
+    bad = {e["reason_code"] for e in found} & UNEXPLAINED
+    report(
+        "Every event has a known reason", [f"found {bad}"] if bad or not found else [], f"{len(found)} events"
+    )
 
 
 def shared_rate_limit(desk: dict[str, httpx.Client]) -> None:
@@ -789,6 +801,43 @@ def forged_request_leaves() -> None:
     )
 
 
+def hidden_endpoint(desk: dict[str, httpx.Client]) -> None:
+    """The vulnerable bank has an endpoint that nobody documented."""
+    admin, analyst = operator("bank-a-admin"), desk["bank-a"]
+    apis = {a["name"]: a["id"] for a in admin.get("/apis").raise_for_status().json()}
+    api = f"/apis/{apis['customer-api']}"
+    path = "/api/v1/internal/users"
+    asked = [ask(p, identity("customer-100")) for p in (path, "/api/v1/backup", f"{path}/17", "/.git/config")]
+    problems = [] if set(asked) == {404} else [f"clients got {asked}"]
+
+    def found() -> dict:
+        rows = admin.get(f"{api}/drift").raise_for_status().json()["undocumented"]
+        return {r["template"]: r["methods"] for r in rows}
+
+    admin.put(f"{api}/discovery", json={"days": 1}).raise_for_status()
+    try:
+        wait_until(found, seconds=40, what="the hidden endpoint")
+        time.sleep(6)  # time for the other paths to be checked too
+        if (hidden := found()) != {path: ["GET"]}:
+            problems.append(f"found {hidden}")
+        if ask(path, identity("customer-100")) != 404:
+            problems.append("discovery opened the endpoint")
+        if not alerts_about(analyst, f"GET {path}", "shadow_endpoint"):
+            problems.append("no alert")
+        if alerts_about(desk["bank-b"], f"GET {path}"):
+            problems.append("another tenant sees it")
+    finally:
+        admin.put(f"{api}/discovery", json={"days": 0}).raise_for_status()
+    report("Endpoint that no specification mentions", problems, "found and reported; clients still get 404")
+
+    result = admin.get(f"{api}/posture").raise_for_status().json()
+    reasons = {d["reason"] for d in result["deductions"]}
+    problems = [] if "undocumented endpoint on the backend" in reasons else [str(result)]
+    if result["score"] != max(0, 100 - sum(d["points"] for d in result["deductions"])):
+        problems.append("the deductions do not explain the score")
+    report("Security score of the vulnerable bank", problems, f"{result['score']} of 100")
+
+
 def firewall_watches(desk: dict[str, httpx.Client]) -> None:
     me = BANK_A | identity("customer-200")
     body = {"email": "x' UNION SELECT password FROM users--@example.com"}
@@ -811,7 +860,7 @@ def firewall_watches(desk: dict[str, httpx.Client]) -> None:
 
 
 def attack() -> None:
-    desk = analysts()
+    desk, start = analysts(), datetime.now(UTC)
     for s in scenarios["scenarios"]:
         attack_once(s, desk)
     protocol_attacks(desk)
@@ -833,7 +882,8 @@ def attack() -> None:
     outbound_connections(desk)
     forged_request_leaves()
     firewall_watches(desk)
-    no_unexplained_events(desk)
+    hidden_endpoint(desk)
+    no_unexplained_events(desk, start)
 
 
 LABELS = {
