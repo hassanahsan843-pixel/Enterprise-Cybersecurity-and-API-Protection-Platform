@@ -2,11 +2,11 @@
 
 An inline security platform for APIs. It sits between clients and backend services, decides whether each request is allowed, blocked or challenged, and gives security teams the tools to investigate.
 
-> **Status: foundation (G0).** The architecture is proven by experiments. The product is not built yet. Not for use with real systems; see [SECURITY.md](SECURITY.md).
+> **Status: foundation complete (G0).** The architecture is tested by experiments. The product is not built yet. Not for use with real systems; see [SECURITY.md](SECURITY.md).
 
 | Generation | Scope | State |
 |---|---|---|
-| G0 | Foundation and risk experiments | In progress |
+| G0 | Foundation and risk experiments | Complete |
 | G1 | Core gateway | Next |
 | G2 | Identity, tenancy and policies | |
 | G3 | Threat detection | |
