@@ -1,0 +1,178 @@
+# Local platform and lab. Secrets come from .env, created by `scripts/dev.py env`.
+name: aegis
+
+x-python-lab: &lab
+  build: ./lab
+  image: aegis-lab:local
+  networks: [lab]
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+
+services:
+  postgres:
+    image: postgres:18.7-alpine@sha256:5a7b763f3942d5a6fb42d1d966db8b86de69dfb6ebe7a95670231bc110622a9d
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/dev.py env}
+      AEGIS_OWNER_PASSWORD: ${AEGIS_OWNER_PASSWORD:?}
+      AEGIS_APP_PASSWORD: ${AEGIS_APP_PASSWORD:?}
+      AEGIS_PLATFORM_PASSWORD: ${AEGIS_PLATFORM_PASSWORD:?}
+      AEGIS_INGEST_PASSWORD: ${AEGIS_INGEST_PASSWORD:?}
+    networks: [core]
+    volumes:
+      - ./database/init:/docker-entrypoint-initdb.d:ro
+      - postgres:/var/lib/postgresql
+    healthcheck:
+      # TCP, not the socket: the temporary server used during setup has no TCP.
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, postgres, -d, aegis]
+      interval: 2s
+      retries: 30
+    restart: unless-stopped
+
+  redis:
+    image: redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
+    # Counters only: nothing here needs to survive a restart.
+    command: [redis-server, --save, "", --appendonly, "no", --maxmemory, 256mb, --maxmemory-policy, volatile-ttl, --requirepass, "${AEGIS_REDIS_PASSWORD:?}"]
+    environment: { AEGIS_REDIS_PASSWORD: "${AEGIS_REDIS_PASSWORD:?}" }
+    networks: [core]
+    read_only: true
+    healthcheck:
+      test: [CMD-SHELL, "redis-cli -a \"$$AEGIS_REDIS_PASSWORD\" --no-auth-warning ping | grep -q PONG"]
+      interval: 2s
+      retries: 30
+    restart: unless-stopped
+
+  migrate:
+    build: { context: ., dockerfile: control-plane/Dockerfile, target: runtime }
+    image: aegis-control-plane:local
+    command: [alembic, -c, /database/alembic.ini, upgrade, head]
+    environment:
+      AEGIS_MIGRATION_URL: postgresql+psycopg://aegis_owner:${AEGIS_OWNER_PASSWORD:?}@postgres/aegis
+    networks: [core]
+    depends_on: { postgres: { condition: service_healthy } }
+
+  control-plane:
+    build: { context: ., dockerfile: control-plane/Dockerfile, target: runtime }
+    image: aegis-control-plane:local
+    environment:
+      AEGIS_APP_URL: postgresql+asyncpg://aegis_app:${AEGIS_APP_PASSWORD:?}@postgres/aegis
+      AEGIS_PLATFORM_URL: postgresql+asyncpg://aegis_platform:${AEGIS_PLATFORM_PASSWORD:?}@postgres/aegis
+      AEGIS_KEY_PEPPER: ${AEGIS_KEY_PEPPER:?}
+      AEGIS_GATEWAY_TOKEN: ${AEGIS_GATEWAY_TOKEN:?}
+      AEGIS_OPERATOR_ISSUER: http://issuer:8000/platform
+      AEGIS_OPERATOR_JWKS_URL: http://issuer:8000/platform/jwks
+      AEGIS_UPSTREAMS: bank-a-customer,bank-a-admin,bank-b-customer,bank-b-admin
+    networks: [core]
+    ports: ["127.0.0.1:18000:8000"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      issuer: { condition: service_healthy }
+    restart: unless-stopped
+
+  gateway:
+    build: ./gateway
+    image: aegis-gateway:local
+    deploy: { replicas: 2 }
+    environment:
+      AEGIS_EVENTS_URL: postgres://aegis_ingest:${AEGIS_INGEST_PASSWORD:?}@postgres/aegis
+      AEGIS_REDIS_PASSWORD: ${AEGIS_REDIS_PASSWORD:?}
+      AEGIS_KEY_PEPPER: ${AEGIS_KEY_PEPPER:?}
+      AEGIS_GATEWAY_TOKEN: ${AEGIS_GATEWAY_TOKEN:?}
+      # High, because every lab client shares one address.
+      AEGIS_FLOOD_RPS: "5000"
+    networks: [core]
+    volumes: [bundle:/data]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      control-plane: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    restart: unless-stopped
+
+  envoy:
+    image: envoyproxy/envoy:v1.40.2@sha256:8de97e654644827d62afdbf7e1d3dc9fee01a8690d410dd1c63a30dc6b6cecbb
+    command: [envoy, -c, /etc/envoy/envoy.yaml, --log-level, warn]
+    # The only component that clients and backends both touch.
+    networks: [edge, core, lab]
+    ports: ["127.0.0.1:18080:8080"]
+    volumes: ["./gateway/envoy/envoy.yaml:/etc/envoy/envoy.yaml:ro"]
+    depends_on: { gateway: { condition: service_healthy } }
+    restart: unless-stopped
+
+  issuer:
+    <<: *lab
+    command: [uvicorn, "lab.token_issuer:app", --host, 0.0.0.0, --port, "8000", --log-level, warning]
+    networks: [core, lab]
+
+  # Tenant A runs the vulnerable bank, tenant B the secured one.
+  bank-a-customer:
+    <<: *lab
+    command: [uvicorn, "lab.vulnerable_apis.customer:app", --host, 0.0.0.0, --port, "8000", --log-level, warning]
+  bank-a-admin:
+    <<: *lab
+    command: [uvicorn, "lab.vulnerable_apis.admin:app", --host, 0.0.0.0, --port, "8000", --log-level, warning]
+  bank-b-customer:
+    <<: *lab
+    environment: { BANK_ISSUER: "http://issuer:8000/bank-b" }
+    command: [uvicorn, "lab.secured_apis.customer:app", --host, 0.0.0.0, --port, "8000", --log-level, warning]
+  bank-b-admin:
+    <<: *lab
+    environment: { BANK_ISSUER: "http://issuer:8000/bank-b" }
+    command: [uvicorn, "lab.secured_apis.admin:app", --host, 0.0.0.0, --port, "8000", --log-level, warning]
+
+  # --- run on demand ---
+  simulator:
+    <<: *lab
+    profiles: [run]
+    restart: "no"
+    networks: [edge, core, lab]
+    entrypoint: [python, -m, lab.attack_simulator]
+    healthcheck: { disable: true }
+
+  # A client with no access to anything but the edge.
+  outsider:
+    <<: *lab
+    profiles: [run]
+    restart: "no"
+    networks: [edge]
+    entrypoint: [python, -m, lab.attack_simulator.outsider]
+    healthcheck: { disable: true }
+
+  control-plane-tests:
+    build: { context: ., dockerfile: control-plane/Dockerfile, target: test }
+    image: aegis-control-plane-tests:local
+    profiles: [run]
+    environment:
+      AEGIS_MIGRATION_URL: postgresql+psycopg://aegis_owner:${AEGIS_OWNER_PASSWORD:?}@postgres/aegis_test
+      AEGIS_APP_URL: postgresql+asyncpg://aegis_app:${AEGIS_APP_PASSWORD:?}@postgres/aegis_test
+      AEGIS_PLATFORM_URL: postgresql+asyncpg://aegis_platform:${AEGIS_PLATFORM_PASSWORD:?}@postgres/aegis_test
+      TEST_INGEST_URL: postgresql+asyncpg://aegis_ingest:${AEGIS_INGEST_PASSWORD:?}@postgres/aegis_test
+      AEGIS_KEY_PEPPER: test-pepper-test-pepper-test-pepper-0
+      AEGIS_GATEWAY_TOKEN: test-token-test-token-test-token-0000
+      AEGIS_OPERATOR_ISSUER: http://issuer.test/platform
+      AEGIS_OPERATOR_JWKS_URL: http://issuer.test/platform/jwks
+      AEGIS_UPSTREAMS: backend
+    networks: [core]
+    depends_on: { postgres: { condition: service_healthy } }
+
+  load:
+    image: grafana/k6:2.4.0@sha256:d41bb79cd8de5a7ad619b53570e3712633e8bff0937010a5c6c57a4747e7a276
+    profiles: [run]
+    networks: [edge, core, lab]
+    volumes: ["./tests/load:/scripts:ro"]
+    entrypoint: [k6, run, --quiet]
+
+networks:
+  edge:
+  core:
+  lab:
+    internal: true # no route to the internet or the host
+
+volumes:
+  postgres:
+  bundle:

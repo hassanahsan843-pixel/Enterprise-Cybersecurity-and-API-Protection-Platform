@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        step: [guard, lint, secrets, sast, deps, experiments]
+        step: [guard, lint, secrets, sast, deps, experiments, unit, e2e]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -28,3 +28,6 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv run --no-project scripts/dev.py ${{ matrix.step }}
+      - name: Container logs
+        if: failure() && (matrix.step == 'unit' || matrix.step == 'e2e')
+        run: docker compose logs --tail 60

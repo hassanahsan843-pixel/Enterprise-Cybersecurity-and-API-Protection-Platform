@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "security-event.v1",
+  "title": "Security event",
+  "description": "One gateway decision. Never contains tokens, keys, cookies, query values or bodies.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "event_id", "occurred_at", "event_type", "severity", "action", "reason_code", "request_id", "gateway_id", "http_method", "path", "status_code", "latency_us"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "event_id": { "type": "string", "format": "uuid" },
+    "tenant_id": { "type": ["string", "null"], "format": "uuid", "description": "Null when the host matched no tenant" },
+    "occurred_at": { "type": "string", "format": "date-time" },
+    "event_type": { "enum": ["REQUEST_ALLOWED", "PROTOCOL_VIOLATION", "UNKNOWN_ENDPOINT", "AUTHENTICATION_FAILURE", "AUTHORIZATION_FAILURE", "RATE_LIMIT_EXCEEDED", "SCHEMA_VIOLATION", "POLICY_BLOCK", "GATEWAY_ERROR"] },
+    "severity": { "enum": ["INFO", "LOW", "MEDIUM", "HIGH", "CRITICAL"] },
+    "action": { "enum": ["ALLOWED", "BLOCKED", "MONITORED"] },
+    "reason_code": { "type": "string", "pattern": "^[A-Z_]{1,64}$" },
+    "source_ip": { "type": ["string", "null"], "maxLength": 64 },
+    "principal_kind": { "enum": ["user", "api_key", null] },
+    "principal_id": { "type": ["string", "null"], "maxLength": 256 },
+    "api_id": { "type": ["string", "null"], "format": "uuid" },
+    "route": { "type": ["string", "null"], "maxLength": 1024 },
+    "http_method": { "type": "string", "maxLength": 32 },
+    "path": { "type": "string", "maxLength": 1024 },
+    "status_code": { "type": "integer" },
+    "policy_id": { "type": ["string", "null"], "format": "uuid" },
+    "request_id": { "type": "string", "maxLength": 64 },
+    "gateway_id": { "type": "string", "maxLength": 64 },
+    "latency_us": { "type": "integer", "minimum": 0, "description": "Time spent in gateway logic, not the backend" }
+  }
+}

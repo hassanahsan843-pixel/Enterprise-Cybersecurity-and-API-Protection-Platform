@@ -1,0 +1,81 @@
+# Each attack is sent twice: straight to the backend, to prove the weakness is
+# real, and through the gateway, to prove it is stopped.
+#
+#   direct:  expected status from the vulnerable backend (omitted when not useful)
+#   leaks:   text in the direct reply that proves damage
+#   expect:  status through the gateway
+#   reason:  reason code the security event must carry
+#   spec:    number of the test scenario in the original specification, 17.1
+
+identities:
+  customer-100: &c100
+    realm: bank-a
+    sub: cust-100
+    claims: { roles: [customer], customer_id: cust-100, account_ids: [acc-1001, acc-1003] }
+  customer-200: { realm: bank-a, sub: cust-200, claims: { roles: [customer], customer_id: cust-200, account_ids: [acc-1002] } }
+  bank-admin: { realm: bank-a, sub: admin-1, claims: { roles: [bank_admin] } }
+  bank-b-customer: { realm: bank-b, sub: cust-100, claims: { roles: [customer], customer_id: cust-100, account_ids: [acc-1001, acc-1003] } }
+  expired: { <<: *c100, ttl: -120 }
+  forged-signature: { <<: *c100, signing: rogue }
+  unsigned: { <<: *c100, signing: none }
+  hmac-signed: { <<: *c100, signing: hmac }
+  wrong-audience: { <<: *c100, aud: another-api }
+  id-token: { <<: *c100, typ: JWT }
+  untrusted-issuer: { realm: platform, sub: cust-100, claims: { roles: [customer], account_ids: [acc-1001] } }
+
+scenarios:
+  # --- legitimate traffic must keep working ---
+  - { name: Customer reads own account, as: customer-100, path: /api/v1/accounts/acc-1001, expect: 200, reason: ALLOWED }
+  - { name: Public endpoint without login, as: anonymous, path: /api/v1/branches, expect: 200, reason: ALLOWED }
+  - { name: Customer updates own email, as: customer-100, method: PATCH, path: /api/v1/customers/cust-100, json: { email: new@bank.test }, expect: 200, reason: ALLOWED }
+  - { name: Customer pays from own account, as: customer-200, method: POST, path: /api/v1/payments, json: { from_account: acc-1002, to_account: acc-1001, amount: 5 }, expect: 201, reason: ALLOWED }
+  - { name: Admin lists users, as: bank-admin, upstream: bank-a-admin, path: /api/v1/admin/users, expect: 200, reason: ALLOWED }
+  - { name: Secured bank works too, as: bank-b-customer, host: bank-b, path: /api/v1/accounts/acc-1001, expect: 200, reason: ALLOWED }
+
+  # --- object level authorization ---
+  - { name: Read another customer's account, spec: 1, owasp: API1, as: customer-100, path: /api/v1/accounts/acc-1002, direct: 200, leaks: cust-200, expect: 403, reason: OBJECT_NOT_OWNED }
+  - { name: Read another customer's profile, spec: 1, owasp: API1, as: customer-100, path: /api/v1/customers/cust-200, direct: 200, leaks: ID-000-200, expect: 403, reason: OBJECT_NOT_OWNED }
+  - { name: Pay from another customer's account, spec: 1, owasp: API1, as: customer-100, method: POST, path: /api/v1/payments, json: { from_account: acc-1002, to_account: acc-1001, amount: 90000 }, direct: 201, leaks: acc-1002, expect: 403, reason: OBJECT_NOT_OWNED }
+
+  # --- tenants ---
+  - { name: Token from bank A used at bank B, spec: 2, owasp: API1, as: customer-100, host: bank-b, path: /api/v1/accounts/acc-1001, expect: 401, reason: CROSS_TENANT_TOKEN }
+  - { name: Token from bank B used at bank A, spec: 2, owasp: API1, as: bank-b-customer, path: /api/v1/accounts/acc-1001, direct: 200, leaks: cust-100, expect: 401, reason: CROSS_TENANT_TOKEN }
+
+  # --- tokens ---
+  - { name: Expired token, spec: 3, owasp: API2, as: expired, path: /api/v1/accounts/acc-1001, direct: 200, leaks: cust-100, expect: 401, reason: TOKEN_EXPIRED }
+  - { name: Token signed with another key, spec: 4, owasp: API2, as: forged-signature, path: /api/v1/accounts/acc-1001, direct: 200, leaks: cust-100, expect: 401, reason: TOKEN_SIGNATURE_INVALID }
+  - { name: Token with algorithm none, spec: 4, owasp: API2, as: unsigned, path: /api/v1/accounts/acc-1001, direct: 200, leaks: cust-100, expect: 401, reason: TOKEN_INVALID }
+  - { name: Token signed with a shared secret, spec: 4, owasp: API2, as: hmac-signed, path: /api/v1/accounts/acc-1001, direct: 200, expect: 401, reason: TOKEN_INVALID }
+  - { name: Token for another audience, spec: 4, owasp: API2, as: wrong-audience, path: /api/v1/accounts/acc-1001, direct: 200, expect: 401, reason: TOKEN_WRONG_AUDIENCE }
+  - { name: ID token used as access token, spec: 4, owasp: API2, as: id-token, path: /api/v1/accounts/acc-1001, direct: 200, expect: 401, reason: TOKEN_WRONG_TYPE }
+  - { name: Operator token used at the bank, spec: 4, owasp: API2, as: untrusted-issuer, path: /api/v1/accounts/acc-1001, direct: 200, expect: 401, reason: TOKEN_ISSUER_UNTRUSTED }
+  - { name: No credentials, spec: 4, owasp: API2, as: anonymous, path: /api/v1/accounts/acc-1001, direct: 200, leaks: cust-100, expect: 401, reason: CREDENTIALS_MISSING }
+
+  # --- function level authorization ---
+  - { name: Customer lists all users, spec: 5, owasp: API5, as: customer-100, upstream: bank-a-admin, path: /api/v1/admin/users, direct: 200, leaks: ID-000-200, expect: 403, reason: ROLE_REQUIRED }
+  - { name: Customer freezes an account, spec: 5, owasp: API5, as: customer-100, upstream: bank-a-admin, method: POST, path: /api/v1/admin/accounts/acc-1002/freeze, direct: 200, leaks: frozen, expect: 403, reason: ROLE_REQUIRED }
+
+  # --- requests that do not match the specification ---
+  - { name: Malformed JSON, spec: 7, owasp: API8, as: customer-100, method: POST, path: /api/v1/payments, body: '{"from_account": "acc-1001",', expect: 400, reason: BODY_MALFORMED }
+  - { name: Duplicate JSON key, spec: 7, owasp: API8, as: customer-100, method: POST, path: /api/v1/payments, body: '{"from_account":"acc-1001","to_account":"acc-1003","amount":1,"from_account":"acc-1002"}', direct: 201, leaks: acc-1002, expect: 400, reason: BODY_MALFORMED }
+  - { name: Change own credit tier, spec: 8, owasp: API3, as: customer-100, method: PATCH, path: /api/v1/customers/cust-100, json: { tier: platinum }, direct: 200, leaks: platinum, expect: 422, reason: BODY_PROPERTY_UNDECLARED }
+  - { name: Negative payment, spec: 8, owasp: API6, as: customer-100, method: POST, path: /api/v1/payments, json: { from_account: acc-1001, to_account: acc-1002, amount: -500 }, direct: 201, expect: 422, reason: BODY_SCHEMA_INVALID }
+  - { name: Undeclared query parameter, spec: 8, owasp: API8, as: customer-100, path: "/api/v1/accounts/acc-1001?debug=1", direct: 200, expect: 400, reason: PARAMETER_UNDECLARED }
+  - { name: SQL text in an ID, spec: 8, owasp: API8, as: customer-100, path: "/api/v1/reports/rep-1%27%20OR%201=1", expect: 400, reason: PARAMETER_INVALID }
+  - { name: Oversized payload, spec: 12, owasp: API4, as: customer-100, method: PATCH, path: /api/v1/customers/cust-100, fill: 200000, expect: 413, reason: BODY_TOO_LARGE }
+  - { name: Body on a GET request, spec: 8, owasp: API8, as: customer-100, path: /api/v1/accounts/acc-1001, json: { a: 1 }, expect: 400, reason: BODY_NOT_ALLOWED }
+
+  # --- inventory ---
+  - { name: Undocumented endpoint, spec: 9, owasp: API9, as: customer-100, path: /api/v1/internal/users, direct: 200, leaks: ID-000-200, expect: 404, reason: UNKNOWN_ENDPOINT }
+  - { name: Undocumented method, spec: 9, owasp: API9, as: customer-100, method: DELETE, path: /api/v1/accounts/acc-1001, expect: 405, reason: METHOD_NOT_ALLOWED }
+
+  # --- server side request forgery ---
+  - { name: Webhook aimed at the admin API, spec: 11, owasp: API7, as: customer-100, method: POST, path: /api/v1/webhooks/test, json: { callback_url: "http://bank-a-admin:8000/api/v1/admin/users" }, direct: 200, leaks: ID-000-200, expect: 422, reason: BODY_SCHEMA_INVALID }
+
+  # --- evasion ---
+  - { name: Matrix parameter in the path, owasp: API8, as: customer-100, path: "/api/v1/accounts;x=1/acc-1001", expect: 400, reason: AMBIGUOUS_PATH }
+  - { name: Double encoded path, owasp: API8, as: customer-100, path: "/api/v1/accounts/%2561cc-1001", expect: 400, reason: AMBIGUOUS_PATH }
+  - { name: Double slash, owasp: API8, as: customer-100, path: "/api/v1//accounts/acc-1001", expect: 400, reason: AMBIGUOUS_PATH }
+  - { name: Client names the backend itself, owasp: API8, as: customer-100, path: /api/v1/internal/users, headers: { x-aegis-upstream: bank-a-customer, x-aegis-decision: allow }, expect: 404, reason: UNKNOWN_ENDPOINT }
+  - { name: Override headers are ignored, owasp: API8, as: customer-100, path: /api/v1/accounts/acc-1002, headers: { x-http-method-override: OPTIONS, x-original-url: /api/v1/branches }, expect: 403, reason: OBJECT_NOT_OWNED }
+  - { name: Backend error hides its stack trace, owasp: API8, as: customer-100, path: /api/v1/reports/rep-1, direct: 500, leaks: svc_reports, expect: 502, reason: ALLOWED, hides: svc_reports }

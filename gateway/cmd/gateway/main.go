@@ -1,0 +1,152 @@
+// Command gateway is the decision point behind Envoy.
+package main
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"strconv"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	accesslogv3 "github.com/envoyproxy/go-control-plane/envoy/service/accesslog/v3"
+	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"github.com/redis/go-redis/v9"
+	"golang.org/x/time/rate"
+	"google.golang.org/grpc"
+
+	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/auth"
+	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/bundle"
+	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/engine"
+	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/events"
+	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/proxy"
+	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/ratelimit"
+)
+
+const (
+	grpcAddr  = ":9000"
+	adminAddr = ":9002"
+)
+
+func main() {
+	if len(os.Args) == 2 && os.Args[1] == "healthcheck" {
+		os.Exit(healthcheck())
+	}
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
+	if err := run(); err != nil {
+		slog.Error("gateway stopped", "error", err)
+		os.Exit(1)
+	}
+}
+
+func healthcheck() int {
+	c := http.Client{Timeout: time.Second}
+	resp, err := c.Get("http://127.0.0.1" + adminAddr + "/readyz")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		return 1
+	}
+	return 0
+}
+
+func env(name, fallback string) string {
+	if v := os.Getenv(name); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func run() error {
+	pepper, token := os.Getenv("AEGIS_KEY_PEPPER"), os.Getenv("AEGIS_GATEWAY_TOKEN")
+	if len(pepper) < 32 || len(token) < 32 {
+		return fmt.Errorf("AEGIS_KEY_PEPPER and AEGIS_GATEWAY_TOKEN must be at least 32 characters")
+	}
+	flood, err := strconv.Atoi(env("AEGIS_FLOOD_RPS", "200"))
+	if err != nil {
+		return fmt.Errorf("AEGIS_FLOOD_RPS: %w", err)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	pool, err := pgxpool.New(ctx, os.Getenv("AEGIS_EVENTS_URL")) // connects lazily
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	sink := events.NewPostgres(pool)
+
+	rdb := redis.NewClient(&redis.Options{
+		Addr: env("AEGIS_REDIS_ADDR", "redis:6379"), Password: os.Getenv("AEGIS_REDIS_PASSWORD"),
+		DialTimeout: 100 * time.Millisecond, ReadTimeout: 100 * time.Millisecond, WriteTimeout: 100 * time.Millisecond,
+		PoolSize: 50, MaxRetries: -1, ContextTimeoutEnabled: true,
+	})
+	defer rdb.Close()
+
+	verifier := auth.NewVerifier(auth.NewKeys(), []byte(pepper))
+	policies := &bundle.Client{
+		URL: env("AEGIS_BUNDLE_URL", "http://control-plane:8000/internal/v1/bundle"), Token: token,
+		File: env("AEGIS_BUNDLE_FILE", "/data/bundle.json"), Interval: 2 * time.Second, OnChange: verifier.Purge,
+	}
+	go policies.Run(ctx)
+
+	host, err := os.Hostname()
+	if err != nil {
+		return err
+	}
+	server := grpc.NewServer(grpc.MaxConcurrentStreams(10_000))
+	extprocv3.RegisterExternalProcessorServer(server, &proxy.Server{
+		Engine: &engine.Engine{
+			Snapshot: policies.Snapshot, Verifier: verifier, Limiter: ratelimit.New(rdb),
+			Flood: ratelimit.NewLocal(), FloodRate: rate.Limit(flood), FloodBurst: flood * 2,
+		},
+		Sink: sink, GatewayID: host,
+	})
+	accesslogv3.RegisterAccessLogServiceServer(server, &proxy.AccessLog{Snapshot: policies.Snapshot, Sink: sink, GatewayID: host})
+
+	var draining atomic.Bool
+	mux := http.NewServeMux()
+	mux.Handle("GET /metrics", promhttp.Handler())
+	mux.HandleFunc("GET /healthz", func(http.ResponseWriter, *http.Request) {})
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
+		if draining.Load() || policies.Snapshot() == nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	})
+	admin := &http.Server{Addr: adminAddr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	failed := make(chan error, 2)
+	go func() { failed <- admin.ListenAndServe() }()
+
+	// The container publishes no ports; only the internal network reaches this.
+	// nosemgrep: go.lang.security.audit.net.bind_all.avoid-bind-to-all-interfaces
+	lis, err := net.Listen("tcp", grpcAddr)
+	if err != nil {
+		return err
+	}
+	go func() { failed <- server.Serve(lis) }()
+	slog.Info("gateway started", "id", host)
+
+	select {
+	case err := <-failed:
+		return err
+	case <-ctx.Done():
+	}
+	// Finish requests in flight, then write what is still buffered.
+	draining.Store(true)
+	done := make(chan struct{})
+	go func() { server.GracefulStop(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		server.Stop()
+	}
+	flush, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	sink.Close(flush)
+	return admin.Shutdown(flush)
+}

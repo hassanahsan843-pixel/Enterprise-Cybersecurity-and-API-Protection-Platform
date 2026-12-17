@@ -1,0 +1,49 @@
+# Testing and results (G1)
+
+| Command | Covers |
+|---|---|
+| `dev.py unit` | Go tests with real Redis and PostgreSQL; control plane tests against a real database |
+| `dev.py attack` | Attacks through the running platform, then again with dependencies stopped |
+| `dev.py load` | Latency under constant load, with one attack in five requests |
+| `dev.py e2e` | A fresh platform, then `attack` and `load` |
+| `dev.py check` | Everything CI runs |
+
+Run commands with `uv run --no-project scripts/dev.py <name>`.
+
+## What an attack test proves
+
+A 403 alone proves little, so each scenario checks:
+
+1. the attack **works** when sent straight to the vulnerable bank (where the bank has that weakness),
+2. the gateway gives the expected status,
+3. the backend's own counter shows it received **nothing**,
+4. the security event has the right reason code.
+
+Scenarios are in [scenarios.yaml](../lab/attack_simulator/scenarios.yaml). They cover all G1 scenarios in the specification, from reading another customer's account to server-side request forgery.
+
+## Other checks worth knowing
+
+- Every control plane route is tested with every role, and without a login. A new route without an expected result fails.
+- The database test finds every table with a `tenant_id` and fails if one lacks row-level security.
+- Path and JSON parsing have fuzz tests.
+
+## Load
+
+One laptop runs the clients, gateway, database and backend together, so these numbers show overhead, **not capacity**. Each rate ran for 30 seconds, once.
+
+| Requests/s | Bank alone, p50 / p95 | Through the gateway, p50 / p95 | Refused, p95 | Attacks allowed |
+|---|---|---|---|---|
+| 200 | 1.0 / 1.9 ms | 2.9 / 4.9 ms | 1.7 ms | 0 |
+| 500 | 0.8 / 1.6 ms | 2.4 / 4.6 ms | 1.5 ms | 0 |
+| 1,000 | 1.1 / 18.7 ms | 3.1 / 86.6 ms | 1.8 ms | 0 |
+
+Up to 500 requests per second the gateway adds about 2 ms at the median and 3 ms at p95, against a target of 5 and 15. **The target of 1,000 requests per second is not shown.** At that rate the single-process Python bank is saturated even without the gateway, while refusals, which never reach it, stay under 2 ms. G7 repeats the test with a faster backend.
+
+## Faults these tests found
+
+| Found by | Fault | Fix |
+|---|---|---|
+| Load test | 1 in 16,000 requests got a 503 when the bank closed an idle connection as Envoy reused it | Envoy drops idle connections first |
+| Outage test | With Redis down, a decision took 0.9 s, close to Envoy's 1 s limit | 75 ms budget and a short pause after repeated failures |
+| Event data | Requests refused by Envoy could leave an event with no reason | Only the access log records them, and the database requires a reason |
+| Review | An abandoned upload was recorded as allowed | Recorded as `BODY_INCOMPLETE` |

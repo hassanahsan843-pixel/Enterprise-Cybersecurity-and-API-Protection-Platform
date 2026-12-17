@@ -683,6 +683,11 @@ Each generation ends with a tagged release, updated documents and a demo script.
 
 **Gate:** the nine scenarios marked G1 in Section 10 pass, undocumented routes and malformed SSRF input are refused, and the same attacks succeed directly against the vulnerable API; backends unreachable from the host except by the lab test profile; two gateway replicas share one limit; p95 measured; killing the gateway yields errors, never open access.
 
+**Result: gate passed.** Evidence and limits are in [testing.md](testing.md). Differences from the plan:
+- Distributed tracing moved to G3, when a second service joins the path. Until then the request ID links response, event and log.
+- Policy change without permission (scenario 14) is already covered.
+- The route decision uses a header that only the gateway can set, so a missing decision leaves no route at all.
+
 **Likely to get stuck:** `ext_proc` streaming semantics, token issuer addresses, OpenAPI edge cases.
 
 ### G2: Identity and policies

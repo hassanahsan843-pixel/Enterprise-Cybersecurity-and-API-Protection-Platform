@@ -1,0 +1,366 @@
+package policy
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/netip"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/getkin/kin-openapi/openapi3"
+)
+
+const (
+	ClassStandard = "standard"
+	ClassCritical = "critical"
+)
+
+// Snapshot is immutable once built and is swapped atomically.
+type Snapshot struct {
+	Version string
+	tenants map[string]*Tenant // by ID
+	hosts   map[string]*Tenant
+	issuers map[string]*Tenant
+}
+
+type Tenant struct {
+	ID, Slug    string
+	Issuers     map[string]Issuer
+	Credentials map[string]Credential
+	spec        TenantSpec
+	root        *node
+}
+
+type Route struct {
+	APIID, Upstream, Method, Template, Class string
+
+	Params       openapi3.Parameters
+	BodySchema   *openapi3.Schema // nil when the operation takes no JSON body
+	BodyRequired bool
+
+	Grants []Grant
+	Limits []Limit
+	IPs    []IPRule
+
+	names []string // template segments
+}
+
+type Grant struct {
+	PolicyID string
+	Public   bool
+	Roles    []string
+	Bind     []Bind
+}
+
+type Limit struct {
+	PolicyID string
+	Monitor  bool
+	Requests int
+	Window   time.Duration
+	ByIP     bool
+}
+
+type IPRule struct {
+	PolicyID  string
+	Monitor   bool
+	AllowOnly bool
+	Prefixes  []netip.Prefix
+}
+
+// Blocks reports whether the rule refuses this address.
+func (r IPRule) Blocks(ip netip.Addr) bool {
+	listed := slices.ContainsFunc(r.Prefixes, func(p netip.Prefix) bool { return p.Contains(ip) })
+	return listed != r.AllowOnly
+}
+
+type node struct {
+	literal map[string]*node
+	param   *node
+	routes  map[string]*Route
+}
+
+// ByHost returns the tenant that owns a host name, or nil.
+func (s *Snapshot) ByHost(host string) *Tenant { return s.hosts[host] }
+
+// ByIssuer returns the tenant that owns a token issuer, or nil.
+func (s *Snapshot) ByIssuer(iss string) *Tenant { return s.issuers[iss] }
+
+// Compile builds a snapshot. A tenant whose configuration does not compile
+// keeps its previous routes and policies, because silently dropping one bad
+// deny rule would open access. Credentials and issuers are still replaced, so
+// a broken policy cannot delay a revocation. With no previous version the
+// tenant is not served.
+func Compile(b *Bundle, prev *Snapshot) (*Snapshot, error) {
+	s := &Snapshot{Version: b.Version, tenants: map[string]*Tenant{}, hosts: map[string]*Tenant{}, issuers: map[string]*Tenant{}}
+	var problems []error
+	for _, spec := range b.Tenants {
+		t, err := compileTenant(spec)
+		if err != nil {
+			problems = append(problems, fmt.Errorf("tenant %s: %w", spec.Slug, err))
+			if prev == nil || prev.tenants[spec.ID] == nil {
+				continue
+			}
+			old := *prev.tenants[spec.ID]
+			old.setIdentities(spec)
+			t = &old
+		}
+		s.tenants[t.ID] = t
+		for _, h := range t.spec.Hosts {
+			s.hosts[strings.ToLower(h)] = t
+		}
+		for iss := range t.Issuers {
+			s.issuers[iss] = t
+		}
+	}
+	return s, errors.Join(problems...)
+}
+
+func compileTenant(spec TenantSpec) (*Tenant, error) {
+	t := &Tenant{ID: spec.ID, Slug: spec.Slug, spec: spec, root: &node{}}
+	t.setIdentities(spec)
+	var routes []*Route
+	for _, api := range spec.APIs {
+		r, err := compileAPI(api)
+		if err != nil {
+			return nil, fmt.Errorf("api %s: %w", api.Name, err)
+		}
+		routes = append(routes, r...)
+	}
+	for _, p := range spec.Policies {
+		if err := attach(p, routes); err != nil {
+			return nil, fmt.Errorf("policy %s: %w", p.Name, err)
+		}
+	}
+	for _, r := range routes {
+		if err := t.root.insert(r); err != nil {
+			return nil, err
+		}
+	}
+	return t, nil
+}
+
+func (t *Tenant) setIdentities(spec TenantSpec) {
+	t.Issuers, t.Credentials = map[string]Issuer{}, map[string]Credential{}
+	for _, i := range spec.Issuers {
+		t.Issuers[i.Issuer] = i
+	}
+	for _, c := range spec.Credentials {
+		t.Credentials[c.KeyID] = c
+	}
+}
+
+func compileAPI(api APISpec) ([]*Route, error) {
+	loader := openapi3.NewLoader()
+	loader.IsExternalRefsAllowed = false
+	doc, err := loader.LoadFromData(api.Document)
+	if err != nil {
+		return nil, err
+	}
+	if err := doc.Validate(context.Background(), openapi3.DisableExamplesValidation()); err != nil {
+		return nil, err
+	}
+	var routes []*Route
+	for path, item := range doc.Paths.Map() {
+		for method, op := range item.Operations() {
+			r := &Route{
+				APIID: api.ID, Upstream: api.Upstream, Method: method, Template: path,
+				Class: api.Classes[method+" "+path],
+				names: strings.Split(strings.TrimPrefix(path, "/"), "/"),
+			}
+			if r.Class == "" {
+				r.Class = ClassStandard
+			}
+			// Operation parameters override path parameters of the same name.
+			r.Params = append(r.Params, op.Parameters...)
+			for _, p := range item.Parameters {
+				if op.Parameters.GetByInAndName(p.Value.In, p.Value.Name) == nil {
+					r.Params = append(r.Params, p)
+				}
+			}
+			if op.RequestBody != nil {
+				media := op.RequestBody.Value.Content["application/json"]
+				if media == nil || media.Schema == nil || len(op.RequestBody.Value.Content) != 1 {
+					return nil, fmt.Errorf("%s %s: only application/json bodies with a schema are supported", method, path)
+				}
+				closeObjects(media.Schema.Value, map[*openapi3.Schema]bool{})
+				r.BodySchema, r.BodyRequired = media.Schema.Value, op.RequestBody.Value.Required
+			}
+			routes = append(routes, r)
+		}
+	}
+	// Map order is random; keep the result stable.
+	sort.Slice(routes, func(i, j int) bool {
+		return routes[i].Template+" "+routes[i].Method < routes[j].Template+" "+routes[j].Method
+	})
+	return routes, nil
+}
+
+// closeObjects refuses undeclared properties unless the specification allows
+// them explicitly. This is the defence against mass assignment. Schemas that
+// use allOf, anyOf or oneOf are left alone: closing one branch would refuse
+// properties declared in another.
+func closeObjects(s *openapi3.Schema, seen map[*openapi3.Schema]bool) {
+	if s == nil || seen[s] || len(s.AllOf)+len(s.AnyOf)+len(s.OneOf) > 0 {
+		return
+	}
+	seen[s] = true
+	if len(s.Properties) > 0 && s.AdditionalProperties.Has == nil && s.AdditionalProperties.Schema == nil {
+		no := false
+		s.AdditionalProperties.Has = &no
+	}
+	for _, p := range s.Properties {
+		closeObjects(p.Value, seen)
+	}
+	if s.Items != nil {
+		closeObjects(s.Items.Value, seen)
+	}
+}
+
+func attach(p PolicySpec, routes []*Route) error {
+	d := p.Definition
+	if d.Mode != "enforce" && d.Mode != "monitor" {
+		return fmt.Errorf("unknown mode %q", d.Mode)
+	}
+	monitor := d.Mode == "monitor"
+	var apply func(*Route) error
+	switch d.Type {
+	case "authorization":
+		if monitor {
+			return errors.New("authorization policies cannot be in monitor mode")
+		}
+		if !d.Public && len(d.Roles) == 0 {
+			return errors.New("authorization needs roles or public")
+		}
+		apply = func(r *Route) error {
+			for _, b := range d.Bind {
+				if b.Claim == "" || (b.Param == "") == (b.Body == "") {
+					return errors.New("bind needs a claim and exactly one of param or body")
+				}
+				if b.Param != "" && !slices.Contains(r.names, "{"+b.Param+"}") {
+					return fmt.Errorf("%s has no path parameter %q", r.Template, b.Param)
+				}
+				if b.Body != "" && r.BodySchema == nil {
+					return fmt.Errorf("%s has no body", r.Template)
+				}
+			}
+			r.Grants = append(r.Grants, Grant{PolicyID: p.ID, Public: d.Public, Roles: d.Roles, Bind: d.Bind})
+			return nil
+		}
+	case "rate_limit":
+		if d.Requests < 1 || d.WindowSeconds < 1 {
+			return errors.New("rate limit needs requests and window_seconds")
+		}
+		if d.By != "identity" && d.By != "ip" {
+			return fmt.Errorf("unknown rate limit key %q", d.By)
+		}
+		apply = func(r *Route) error {
+			r.Limits = append(r.Limits, Limit{PolicyID: p.ID, Monitor: monitor, Requests: d.Requests,
+				Window: time.Duration(d.WindowSeconds) * time.Second, ByIP: d.By == "ip"})
+			return nil
+		}
+	case "ip":
+		if d.Effect != "deny" && d.Effect != "allow_only" {
+			return fmt.Errorf("unknown effect %q", d.Effect)
+		}
+		rule := IPRule{PolicyID: p.ID, Monitor: monitor, AllowOnly: d.Effect == "allow_only"}
+		for _, c := range d.CIDRs {
+			prefix, err := netip.ParsePrefix(c)
+			if err != nil {
+				return err
+			}
+			rule.Prefixes = append(rule.Prefixes, prefix)
+		}
+		apply = func(r *Route) error { r.IPs = append(r.IPs, rule); return nil }
+	default:
+		return fmt.Errorf("unknown type %q", d.Type)
+	}
+	for _, r := range routes {
+		if d.matches(r) {
+			if err := apply(r); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (d Definition) matches(r *Route) bool {
+	if len(d.Match.Methods) > 0 && !slices.Contains(d.Match.Methods, r.Method) {
+		return false
+	}
+	if prefix, ok := strings.CutSuffix(d.Match.Path, "*"); ok {
+		return strings.HasPrefix(r.Template, prefix)
+	}
+	return d.Match.Path == r.Template
+}
+
+func (n *node) insert(r *Route) error {
+	for _, s := range r.names {
+		var next *node
+		if strings.HasPrefix(s, "{") && strings.HasSuffix(s, "}") {
+			if n.param == nil {
+				n.param = &node{}
+			}
+			next = n.param
+		} else if strings.ContainsAny(s, "{}") {
+			return fmt.Errorf("%s: a parameter must be a whole path segment", r.Template)
+		} else {
+			if n.literal == nil {
+				n.literal = map[string]*node{}
+			}
+			if next = n.literal[s]; next == nil {
+				next = &node{}
+				n.literal[s] = next
+			}
+		}
+		n = next
+	}
+	if n.routes == nil {
+		n.routes = map[string]*Route{}
+	}
+	if old := n.routes[r.Method]; old != nil {
+		return fmt.Errorf("%s %s and %s overlap", r.Method, old.Template, r.Template)
+	}
+	n.routes[r.Method] = r
+	return nil
+}
+
+// find prefers literal segments over parameters.
+func (n *node) find(segs []string) *node {
+	if len(segs) == 0 {
+		if n.routes == nil {
+			return nil
+		}
+		return n
+	}
+	if next := n.literal[segs[0]]; next != nil {
+		if hit := next.find(segs[1:]); hit != nil {
+			return hit
+		}
+	}
+	if n.param != nil && segs[0] != "" {
+		return n.param.find(segs[1:])
+	}
+	return nil
+}
+
+// Match finds a route. known is true when the path exists for another method.
+func (t *Tenant) Match(method string, segs []string) (r *Route, params map[string]string, known bool) {
+	n := t.root.find(segs)
+	if n == nil {
+		return nil, nil, false
+	}
+	if r = n.routes[method]; r == nil {
+		return nil, nil, true
+	}
+	params = map[string]string{}
+	for i, name := range r.names {
+		if strings.HasPrefix(name, "{") {
+			params[name[1:len(name)-1]] = segs[i]
+		}
+	}
+	return r, params, true
+}
