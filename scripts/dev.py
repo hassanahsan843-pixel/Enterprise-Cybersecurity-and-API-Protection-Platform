@@ -138,14 +138,40 @@ def experiments() -> None:
             sys.exit(code)
 
 
+DERIVE_PUBLIC_KEY = """
+import sys
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+for seed in sys.stdin.read().split():
+    print(Ed25519PrivateKey.from_private_bytes(bytes.fromhex(seed)).public_key().public_bytes_raw().hex())
+"""
+
+
 def env() -> None:
-    """Create .env with random secrets. An existing file is never changed."""
+    """Add missing secrets to .env. Existing values are never changed."""
     target = ROOT / ".env"
-    if target.exists():
+    text = target.read_text(encoding="utf-8") if target.exists() else ""
+    have = dict(re.findall(r"^(\w+)=(.+)$", text, re.MULTILINE))
+    names = re.findall(r"^(\w+)=", (ROOT / ".env.example").read_text(encoding="utf-8"), re.MULTILINE)
+    if have.keys() >= set(names):
         return
-    names = re.findall(r"^([A-Z_]+)=", (ROOT / ".env.example").read_text(encoding="utf-8"), re.MULTILINE)
-    target.write_text("".join(f"{n}={token_hex(32)}\n" for n in names), encoding="utf-8", newline="\n")
-    print("wrote .env with new random secrets")
+    for name in names:
+        if not name.endswith("_PUBLIC_KEY"):
+            have.setdefault(name, token_hex(32))
+    pairs = {
+        "AEGIS_BUNDLE_PUBLIC_KEY": have["AEGIS_BUNDLE_SIGNING_KEY"],
+        "AEGIS_ASSERTION_PUBLIC_KEY": have["AEGIS_ASSERTION_KEY"],
+    }
+    # Seeds go through standard input, so they do not show in a process list.
+    public = subprocess.run(
+        ["uv", "run", "--no-project", "--with", "cryptography==49.0.0", "python", "-c", DERIVE_PUBLIC_KEY],
+        input="\n".join(pairs.values()),
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.split()
+    have.update(zip(pairs, public, strict=True))
+    target.write_text("".join(f"{k}={v}\n" for k, v in have.items()), encoding="utf-8", newline="\n")
+    print("env: added missing secrets to .env")
 
 
 def up() -> None:
@@ -209,6 +235,12 @@ def attack() -> None:
     run("docker", "compose", "restart", "--no-deps", "gateway")
     time.sleep(5)
     simulate("degraded", "control-plane")
+    # The same outage, once it lasts longer than policies may go unconfirmed.
+    os.environ["AEGIS_POLICY_MAX_AGE"] = "5s"
+    run("docker", "compose", "up", "-d", "--no-deps", "--wait", "gateway")
+    time.sleep(5)
+    simulate("degraded", "stale")
+    del os.environ["AEGIS_POLICY_MAX_AGE"]
     run("docker", "compose", "stop", "gateway")
     simulate("degraded", "gateway")
     run("docker", "compose", "up", "-d", "--wait")

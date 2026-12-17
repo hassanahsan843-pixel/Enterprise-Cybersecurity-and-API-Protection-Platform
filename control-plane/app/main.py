@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from app import bundle
-from app.api import apis, credentials, events, policies, tenants
+from app.api import apis, credentials, events, policies, revocations, tenants
 from app.db import dispose, platform_tx
 from app.security import Operator, require
 
@@ -68,7 +68,7 @@ async def me(op: Annotated[Operator, Depends(require(None))]):
     }
 
 
-for module in (apis, credentials, events, policies, tenants):
+for module in (apis, credentials, events, policies, revocations, tenants):
     v1.include_router(module.router)
 app.include_router(v1)
 app.include_router(bundle.router)

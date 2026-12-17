@@ -69,3 +69,11 @@ async def list_audit(
             .mappings()
             .all()
         )
+
+
+@router.get("/audit-logs/verify")
+async def verify_audit(op: Annotated[Operator, Depends(require("audit:read"))]):
+    """Recompute the hash chain. `first_broken` is null when nothing was altered."""
+    result = func.audit_verify().table_valued("entries", "first_broken")
+    async with tenant_tx(op.tenant_id) as c:
+        return (await c.execute(select(result))).mappings().one()

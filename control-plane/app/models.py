@@ -119,6 +119,32 @@ class Definition(RootModel):
     root: Annotated[Authorization | RateLimit | Ip, Field(discriminator="type")]
 
 
+Reason = Annotated[str, Field(min_length=3, max_length=500)]
+
+
+class VersionIn(Strict):
+    definition: Definition
+    enabled: bool = True
+    reason: Reason
+
+
 class PolicyIn(Strict):
     name: Name
     definition: Definition
+    reason: Reason
+
+
+class RollbackIn(Strict):
+    to_version: int = Field(ge=1)
+    reason: Reason
+
+
+class DecisionIn(Strict):
+    content_hash: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    comment: Annotated[str, Field(max_length=500)] = ""
+
+
+class RevocationIn(Strict):
+    kind: Literal["token", "session", "subject"]
+    value: Annotated[str, Field(min_length=1, max_length=256)]
+    reason: Reason

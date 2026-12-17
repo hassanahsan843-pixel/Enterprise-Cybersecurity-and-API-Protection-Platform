@@ -14,6 +14,8 @@ class Settings:
     app_url: str = os.environ["AEGIS_APP_URL"]
     platform_url: str = os.environ["AEGIS_PLATFORM_URL"]
     key_pepper: str = _secret("AEGIS_KEY_PEPPER")
+    # Signs policy bundles. Gateways hold only the public half.
+    bundle_signing_key: str = _secret("AEGIS_BUNDLE_SIGNING_KEY")
     gateway_token: str = _secret("AEGIS_GATEWAY_TOKEN")
     issuer: str = os.environ["AEGIS_OPERATOR_ISSUER"]
     jwks_url: str = os.environ["AEGIS_OPERATOR_JWKS_URL"]

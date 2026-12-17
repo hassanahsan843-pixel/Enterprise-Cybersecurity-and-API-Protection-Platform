@@ -1,7 +1,10 @@
+import base64
 import json
+import time
 from uuid import uuid4
 
 import pytest
+from app import bundle
 from app.bundle import build
 from app.config import settings
 
@@ -15,10 +18,22 @@ async def register(admin, spec=SPEC, name="items"):
     return api, await admin.post(f"{B}/apis/{api['id']}/import-openapi", content=json.dumps(spec))
 
 
-async def activate(admin, definition):
-    reply = await admin.post(f"{B}/policies", json={"name": str(uuid4()), "definition": definition})
+async def propose(admin, definition, **extra):
+    body = {"name": str(uuid4()), "definition": definition, "reason": "a test", **extra}
+    reply = await admin.post(f"{B}/policies", json=body)
     assert reply.status_code == 201, reply.text
-    return await admin.post(f"{B}/policies/{reply.json()['id']}/activate")
+    return reply.json()
+
+
+async def approve(who, policy_id, version, decision="approve"):
+    body = {"content_hash": version["content_hash"]}
+    return await who.post(f"{B}/policies/{policy_id}/versions/{version['version']}/{decision}", json=body)
+
+
+async def activate(admin, reviewer, definition):
+    policy = await propose(admin, definition)
+    assert (await approve(reviewer, policy["id"], policy["proposed"])).status_code == 200
+    return await admin.post(f"{B}/policies/{policy['id']}/versions/1/activate")
 
 
 async def test_unknown_upstream_is_refused(admin):
@@ -83,36 +98,43 @@ async def test_overlapping_apis_are_refused(admin):
     ],
 )
 async def test_invalid_policies_are_refused(admin, change):
-    reply = await admin.post(f"{B}/policies", json={"name": "p", "definition": {**ALLOW, **change}})
+    reply = await admin.post(
+        f"{B}/policies", json={"name": "p", "reason": "test", "definition": {**ALLOW, **change}}
+    )
     assert reply.status_code == 422
 
 
-async def test_policies_the_gateway_would_refuse_cannot_be_activated(admin):
+async def test_policies_the_gateway_would_refuse_cannot_be_activated(admin, reviewer):
     await register(admin)
     for change in (
         {"match": {"path": "/itmes"}},
         {"bind": [{"param": "id", "claim": "x"}]},
         {"bind": [{"body": "id", "claim": "x"}]},
     ):
-        assert (await activate(admin, {**ALLOW, **change})).status_code == 422
-    assert {p["status"] for p in (await admin.get(f"{B}/policies")).json()} == {"draft"}
-    assert (await activate(admin, ALLOW)).status_code == 200
+        assert (await activate(admin, reviewer, {**ALLOW, **change})).status_code == 422
+    assert {p["active_version"] for p in (await admin.get(f"{B}/policies")).json()} == {None}
+    assert (await activate(admin, reviewer, ALLOW)).status_code == 200
 
 
 async def of(tenant) -> dict | None:
     return next((t for t in (await build())["tenants"] if t["id"] == tenant), None)
 
 
-async def test_bundle_follows_changes(admin, tenant):
+async def test_bundle_follows_changes(admin, reviewer, tenant):
     await register(admin)
-    await activate(admin, ALLOW)
+    await activate(admin, reviewer, ALLOW)
     key = (await admin.post(f"{B}/credentials", json={"name": "k", "roles": ["reporting"]})).json()
     entry = await of(tenant)
     assert entry["apis"][0]["classes"] == {"GET /items/{item_id}": "standard"}
     assert len(entry["policies"]) == len(entry["credentials"]) == 1
     assert key["key"] not in json.dumps(entry)
 
-    await admin.post(f"{B}/policies/{entry['policies'][0]['id']}/disable")
+    policy_id = entry["policies"][0]["id"]
+    off = {"definition": ALLOW, "enabled": False, "reason": "switch off"}
+    version = (await admin.post(f"{B}/policies/{policy_id}/versions", json=off)).json()
+    assert len((await of(tenant))["policies"]) == 1  # proposing changes nothing
+    await approve(reviewer, policy_id, version)
+    await admin.post(f"{B}/policies/{policy_id}/versions/2/activate")
     await admin.post(f"{B}/credentials/{key['id']}/revoke")
     entry = await of(tenant)
     assert entry["policies"] == entry["credentials"] == []
@@ -131,8 +153,15 @@ async def test_bundle_access(admin, tenant):
         good = {"Authorization": f"Bearer {settings.gateway_token}"}
         first = await c.get("/internal/v1/bundle", headers=good)
         assert first.status_code == 200
+        key = bundle.SIGNING_KEY.public_key()
+        payload = first.json()["payload"]
+        signature = base64.b64decode(first.json()["signature"])
+        key.verify(signature, f"aegis-bundle-v1\n{payload}".encode())
         again = await c.get("/internal/v1/bundle", headers={**good, "If-None-Match": first.headers["etag"]})
         assert again.status_code == 304
+        seq, at, signature = again.headers["x-aegis-fresh"].split(".")
+        key.verify(base64.b64decode(signature), f"aegis-fresh-v1\n{seq}.{at}".encode())
+        assert int(seq) == json.loads(payload)["seq"] and abs(time.time() - int(at)) < 5
     # An operator's token is not a gateway's token.
     assert (await admin.get("/internal/v1/bundle")).status_code == 401
 

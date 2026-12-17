@@ -60,6 +60,7 @@ type world struct {
 	engine  *Engine
 	limiter *fakeLimiter
 	pepper  []byte
+	life    time.Duration
 }
 
 func (w *world) tenant(id, policies string) policy.TenantSpec {
@@ -94,7 +95,7 @@ func newWorld(t *testing.T) *world {
 	set := jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: key.Public(), KeyID: "1", Use: "sig", Algorithm: "ES256"}}}
 	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) { _ = json.NewEncoder(rw).Encode(set) }))
 	t.Cleanup(server.Close)
-	w := &world{t: t, key: key, issuer: server.URL, limiter: &fakeLimiter{Limiter: ratelimit.New(nil)}, pepper: []byte("pepper")}
+	w := &world{t: t, key: key, issuer: server.URL, limiter: &fakeLimiter{Limiter: ratelimit.New(nil)}, pepper: []byte("pepper"), life: time.Hour}
 	w.engine = &Engine{Verifier: auth.NewVerifier(auth.NewKeys(), w.pepper), Limiter: w.limiter,
 		Flood: ratelimit.NewLocal(), FloodRate: 1000, FloodBurst: 1000}
 	if err := w.load(w.tenant("a", standardPolicies), w.tenant("b", standardPolicies)); err != nil {
@@ -110,7 +111,8 @@ func (w *world) token(tenant string, roles []string, ids ...string) string {
 		w.t.Fatal(err)
 	}
 	s, err := jwt.Signed(signer).Claims(map[string]any{
-		"iss": w.issuer + "/" + tenant, "aud": "api", "sub": "someone", "exp": time.Now().Add(time.Hour).Unix(), "roles": roles, "ids": ids,
+		"iss": w.issuer + "/" + tenant, "aud": "api", "sub": "someone", "exp": time.Now().Add(w.life).Unix(), "iat": time.Now().Unix(),
+		"jti": "token-1", "sid": "session-1", "roles": roles, "ids": ids,
 	}).Serialize()
 	if err != nil {
 		w.t.Fatal(err)
@@ -310,5 +312,56 @@ func TestFlood(t *testing.T) {
 func TestUnknownReasonIsAnError(t *testing.T) {
 	if VerdictFor("SOMETHING_NEW").Status != 500 {
 		t.Error("an unknown reason must not look like success")
+	}
+}
+
+func TestRevocation(t *testing.T) {
+	now := time.Now().Unix()
+	for name, c := range map[string]struct {
+		r    policy.Revocation
+		want string
+	}{
+		"token":                   {policy.Revocation{Kind: "token", Value: "token-1", At: now}, "TOKEN_REVOKED"},
+		"session":                 {policy.Revocation{Kind: "session", Value: "session-1", At: now}, "TOKEN_REVOKED"},
+		"user":                    {policy.Revocation{Kind: "subject", Value: "someone", At: now + 1}, "TOKEN_REVOKED"},
+		"user, before the login":  {policy.Revocation{Kind: "subject", Value: "someone", At: now - 60}, "ALLOWED"},
+		"other token":             {policy.Revocation{Kind: "token", Value: "token-2", At: now}, "ALLOWED"},
+		"right value, other kind": {policy.Revocation{Kind: "session", Value: "token-1", At: now}, "ALLOWED"},
+	} {
+		w := newWorld(t)
+		bearer := "Bearer " + w.token("a", []string{"user"}, "a1")
+		// Use it once, so it is in the cache when the revocation arrives.
+		if got, _ := w.do("GET", "/accounts/a1", "", "Authorization", bearer); got != "ALLOWED" {
+			t.Fatal(got)
+		}
+		spec := w.tenant("a", standardPolicies)
+		spec.Revocations = []policy.Revocation{c.r}
+		if err := w.load(spec); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := w.do("GET", "/accounts/a1", "", "Authorization", bearer); got != c.want {
+			t.Errorf("%s: got %s, want %s", name, got, c.want)
+		}
+	}
+}
+
+// Revocations are kept for about a day, so no token may live longer.
+func TestLongLivedTokensAreRefused(t *testing.T) {
+	w := newWorld(t)
+	w.life = 25 * time.Hour
+	if got, _ := w.do("GET", "/accounts/a1", "", "Authorization", "Bearer "+w.token("a", []string{"user"}, "a1")); got != "TOKEN_INVALID" {
+		t.Error(got)
+	}
+}
+
+func TestStalePoliciesCloseCriticalRoutes(t *testing.T) {
+	w := newWorld(t)
+	w.engine.Stale = func() bool { return true }
+	user := []string{"Authorization", "Bearer " + w.token("a", []string{"user"}, "a1")}
+	if got, _ := w.do("POST", "/pay", `{"from":"a1"}`, user...); got != "POLICY_STALE" {
+		t.Errorf("critical: %s", got)
+	}
+	if got, _ := w.do("GET", "/accounts/a1", "", user...); got != "ALLOWED" {
+		t.Errorf("standard: %s", got)
 	}
 }

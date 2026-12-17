@@ -21,6 +21,7 @@ const (
 	skew       = 30 * time.Second
 	maxToken   = 8192
 	maxCached  = 20_000
+	maxLife    = 24 * time.Hour // revocations are kept a little longer than this
 	KindUser   = "user"
 	KindAPIKey = "api_key"
 )
@@ -36,7 +37,10 @@ type Principal struct {
 	Kind, ID string
 	Roles    []string
 	Claims   map[string]any
+	issued   time.Time
 	expires  time.Time
+	tokenID  string
+	session  string
 }
 
 // "none" and the HMAC family are absent on purpose: both allow forged tokens.
@@ -62,6 +66,18 @@ func (v *Verifier) Purge() { v.cache.Purge() }
 
 // JWT verifies a bearer token for one tenant.
 func (v *Verifier) JWT(ctx context.Context, snap *policy.Snapshot, t *policy.Tenant, token string) (*Principal, error) {
+	p, err := v.verify(ctx, snap, t, token)
+	if err != nil {
+		return nil, err
+	}
+	// Checked on every request, also for tokens in the cache.
+	if t.Revoked(p.tokenID, p.session, p.ID, p.issued) {
+		return nil, &Error{"TOKEN_REVOKED"}
+	}
+	return p, nil
+}
+
+func (v *Verifier) verify(ctx context.Context, snap *policy.Snapshot, t *policy.Tenant, token string) (*Principal, error) {
 	if len(token) > maxToken {
 		return nil, &Error{"TOKEN_INVALID"}
 	}
@@ -107,7 +123,7 @@ func (v *Verifier) JWT(ctx context.Context, snap *policy.Snapshot, t *policy.Ten
 	if claims["typ"] != "Bearer" && !strings.EqualFold(header, "at+jwt") {
 		return nil, &Error{"TOKEN_WRONG_TYPE"}
 	}
-	if std.Expiry == nil || std.Subject == "" {
+	if std.Expiry == nil || std.IssuedAt == nil || std.Subject == "" || std.Expiry.Time().Sub(std.IssuedAt.Time()) > maxLife {
 		return nil, &Error{"TOKEN_INVALID"}
 	}
 	err = std.ValidateWithLeeway(jwt.Expected{Issuer: issuer.Issuer, AnyAudience: jwt.Audience{issuer.Audience}, Time: v.now()}, skew)
@@ -119,7 +135,9 @@ func (v *Verifier) JWT(ctx context.Context, snap *policy.Snapshot, t *policy.Ten
 	case err != nil:
 		return nil, &Error{"TOKEN_INVALID"}
 	}
-	p := &Principal{Kind: KindUser, ID: std.Subject, Roles: roles(claims), Claims: claims, expires: std.Expiry.Time()}
+	session, _ := claims["sid"].(string)
+	p := &Principal{Kind: KindUser, ID: std.Subject, Roles: roles(claims), Claims: claims, issued: std.IssuedAt.Time(),
+		expires: std.Expiry.Time(), tokenID: std.ID, session: session}
 	v.cache.Add(id, p)
 	return p, nil
 }

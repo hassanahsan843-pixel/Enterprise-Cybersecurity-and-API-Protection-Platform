@@ -32,6 +32,8 @@ const (
 	// decision there is no route at all.
 	upstreamHeader = "x-aegis-upstream"
 	decisionHeader = "x-aegis-decision"
+	// assertionHeader proves to the backend that we approved this request.
+	assertionHeader = "x-aegis-assertion"
 	// blockedDetail marks our replies in Envoy's access log.
 	blockedDetail = "aegis_blocked"
 )
@@ -47,6 +49,7 @@ type Server struct {
 	Engine    *engine.Engine
 	Sink      events.Sink
 	GatewayID string
+	Signer    *Signer
 }
 
 // exchange is the state of one HTTP request on one gRPC stream.
@@ -96,7 +99,7 @@ func (s *Server) handle(ctx context.Context, x *exchange, msg *extprocv3.Process
 		if x.reason != "ALLOWED" {
 			return s.block(x, begin), nil
 		}
-		return forward(x), nil
+		return s.forward(x)
 
 	case *extprocv3.ProcessingRequest_RequestBody:
 		if !x.waiting {
@@ -184,7 +187,11 @@ func set(k, v string) *corev3.HeaderValueOption {
 	}
 }
 
-func forward(x *exchange) *extprocv3.ProcessingResponse {
+func (s *Server) forward(x *exchange) (*extprocv3.ProcessingResponse, error) {
+	assertion, err := s.Signer.Assert(x.id, &x.req)
+	if err != nil {
+		return nil, err // the stream fails, and Envoy refuses the request
+	}
 	resp := &extprocv3.ProcessingResponse{
 		Response: &extprocv3.ProcessingResponse_RequestHeaders{RequestHeaders: &extprocv3.HeadersResponse{Response: &extprocv3.CommonResponse{
 			ClearRouteCache: true, // choose the backend from the header below
@@ -192,6 +199,7 @@ func forward(x *exchange) *extprocv3.ProcessingResponse {
 				SetHeaders: []*corev3.HeaderValueOption{
 					set(upstreamHeader, x.req.Route.Upstream),
 					set(decisionHeader, "allow"),
+					set(assertionHeader, assertion),
 					set("x-request-id", x.id.String()),
 				},
 				RemoveHeaders: []string{"x-api-key"},
@@ -204,7 +212,7 @@ func forward(x *exchange) *extprocv3.ProcessingResponse {
 			RequestBodyMode: filterv3.ProcessingMode_BUFFERED, ResponseHeaderMode: filterv3.ProcessingMode_SEND,
 		}
 	}
-	return resp
+	return resp, nil
 }
 
 func (s *Server) block(x *exchange, begin time.Time) *extprocv3.ProcessingResponse {

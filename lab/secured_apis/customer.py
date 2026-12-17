@@ -1,13 +1,14 @@
 """The same customer API, with ownership enforced in its own queries."""
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from lab.counting import count_requests
+from lab.secured_apis.gateway_only import approved_by_gateway
 from lab.secured_apis.identity import Claims
 from lab.synthetic_data import connect
 
-app = FastAPI()
+app = FastAPI(dependencies=[Depends(approved_by_gateway)])
 count_requests(app)
 db = connect()
 

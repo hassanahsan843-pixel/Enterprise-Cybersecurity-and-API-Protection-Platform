@@ -60,6 +60,7 @@ services:
       AEGIS_PLATFORM_URL: postgresql+asyncpg://aegis_platform:${AEGIS_PLATFORM_PASSWORD:?}@postgres/aegis
       AEGIS_KEY_PEPPER: ${AEGIS_KEY_PEPPER:?}
       AEGIS_GATEWAY_TOKEN: ${AEGIS_GATEWAY_TOKEN:?}
+      AEGIS_BUNDLE_SIGNING_KEY: ${AEGIS_BUNDLE_SIGNING_KEY:?run scripts/dev.py env}
       AEGIS_OPERATOR_ISSUER: http://issuer:8000/platform
       AEGIS_OPERATOR_JWKS_URL: http://issuer:8000/platform/jwks
       AEGIS_UPSTREAMS: bank-a-customer,bank-a-admin,bank-b-customer,bank-b-admin
@@ -82,6 +83,9 @@ services:
       AEGIS_REDIS_PASSWORD: ${AEGIS_REDIS_PASSWORD:?}
       AEGIS_KEY_PEPPER: ${AEGIS_KEY_PEPPER:?}
       AEGIS_GATEWAY_TOKEN: ${AEGIS_GATEWAY_TOKEN:?}
+      AEGIS_BUNDLE_PUBLIC_KEY: ${AEGIS_BUNDLE_PUBLIC_KEY:?}
+      AEGIS_ASSERTION_KEY: ${AEGIS_ASSERTION_KEY:?}
+      AEGIS_POLICY_MAX_AGE: ${AEGIS_POLICY_MAX_AGE:-1h}
       # High, because every lab client shares one address.
       AEGIS_FLOOD_RPS: "5000"
     networks: [core]
@@ -118,11 +122,11 @@ services:
     command: [uvicorn, "lab.vulnerable_apis.admin:app", --host, 0.0.0.0, --port, "8000", --log-level, warning]
   bank-b-customer:
     <<: *lab
-    environment: { BANK_ISSUER: "http://issuer:8000/bank-b" }
+    environment: { BANK_ISSUER: "http://issuer:8000/bank-b", BANK_NAME: bank-b-customer, AEGIS_ASSERTION_PUBLIC_KEY: "${AEGIS_ASSERTION_PUBLIC_KEY:?}" }
     command: [uvicorn, "lab.secured_apis.customer:app", --host, 0.0.0.0, --port, "8000", --log-level, warning]
   bank-b-admin:
     <<: *lab
-    environment: { BANK_ISSUER: "http://issuer:8000/bank-b" }
+    environment: { BANK_ISSUER: "http://issuer:8000/bank-b", BANK_NAME: bank-b-admin, AEGIS_ASSERTION_PUBLIC_KEY: "${AEGIS_ASSERTION_PUBLIC_KEY:?}" }
     command: [uvicorn, "lab.secured_apis.admin:app", --host, 0.0.0.0, --port, "8000", --log-level, warning]
 
   # --- run on demand ---
@@ -154,6 +158,7 @@ services:
       TEST_INGEST_URL: postgresql+asyncpg://aegis_ingest:${AEGIS_INGEST_PASSWORD:?}@postgres/aegis_test
       AEGIS_KEY_PEPPER: test-pepper-test-pepper-test-pepper-0
       AEGIS_GATEWAY_TOKEN: test-token-test-token-test-token-0000
+      AEGIS_BUNDLE_SIGNING_KEY: "0000000000000000000000000000000000000000000000000000000000000001"
       AEGIS_OPERATOR_ISSUER: http://issuer.test/platform
       AEGIS_OPERATOR_JWKS_URL: http://issuer.test/platform/jwks
       AEGIS_UPSTREAMS: backend

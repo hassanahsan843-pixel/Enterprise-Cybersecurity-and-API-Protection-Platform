@@ -1,5 +1,6 @@
 """Usage: python -m lab.attack_simulator seed | attack | degraded <case>"""
 
+import hashlib
 import socket
 import sys
 import time
@@ -7,6 +8,8 @@ from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
 import httpx
+import jwt
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from lab.attack_simulator import seed
 from lab.attack_simulator.world import GATEWAY, http, identity, operator, scenarios, seen, tenants, wait_until
@@ -195,15 +198,85 @@ def api_key_lifecycle() -> None:
 
 def operator_boundaries() -> None:
     ids, problems = tenants(), []
+    admin = operator("security_admin", ids["bank-a"])
+    policy = admin.get("/policies").json()[0]
+    path = f"/policies/{policy['id']}"
+    # Try to switch a protection off alone.
+    body = {"definition": policy["definition"], "enabled": False, "reason": "attack by one administrator"}
+    made = admin.post(f"{path}/versions", json=body).raise_for_status().json()
+    version, approval = f"{path}/versions/{made['version']}", {"content_hash": made["content_hash"]}
     analyst = operator("security_analyst", ids["bank-a"])
-    policy = analyst.get("/policies").json()[0]["id"]
-    if analyst.post(f"/policies/{policy}/disable").status_code != 403:
-        problems.append("analyst changed a policy")
-    if operator("security_admin", ids["bank-b"]).post(f"/policies/{policy}/disable").status_code != 404:
-        problems.append("another tenant's admin reached the policy")
-    if httpx.get(f"{analyst.base_url}policies", headers=identity("bank-admin")).status_code != 401:
-        problems.append("bank token accepted by the control plane")
-    report("Policy change without permission (spec 14)", problems, "403, 404, 401")
+    foreign = operator("security_admin", ids["bank-b"], name="reviewer")
+    attempts = {
+        "activate without approval": (admin.post(f"{version}/activate"), 409),
+        "approve own change": (admin.post(f"{version}/approve", json=approval), 409),
+        "analyst approves": (analyst.post(f"{version}/approve", json=approval), 403),
+        "other tenant approves": (foreign.post(f"{version}/approve", json=approval), 404),
+        "bank token": (httpx.get(f"{admin.base_url}policies", headers=identity("bank-admin")), 401),
+    }
+    problems += [f"{n}: {r.status_code}" for n, (r, want) in attempts.items() if r.status_code != want]
+    reviewer = operator("security_admin", ids["bank-a"], name="reviewer")
+    reviewer.post(f"{version}/reject", json=approval).raise_for_status()
+    if admin.post(f"{version}/activate").status_code != 409:
+        problems.append("a rejected version was activated")
+    report("Policy change by one person (spec 14)", problems, "refused in every way")
+    chain = admin.get("/audit-logs/verify").raise_for_status().json()
+    report(
+        "Audit chain is intact", [str(chain)] if chain["first_broken"] else [], f"{chain['entries']} entries"
+    )
+
+
+def revocation() -> None:
+    admin = operator("security_admin", tenants()["bank-a"])
+    path, sub, jti = f"{GATEWAY}/api/v1/accounts/acc-1001", f"stolen-{uuid4()}", str(uuid4())
+    stolen = BANK_A | identity("customer-100", sub=sub, jti=jti)
+    other = BANK_A | identity("customer-100", sub=sub, jti=str(uuid4()))
+
+    def uses(headers: dict) -> set[int]:
+        return {httpx.get(path, headers=headers, timeout=10).status_code for _ in range(8)}
+
+    def revoke(kind: str, value: str, victim: dict) -> float:
+        began = time.monotonic()
+        body = {"kind": kind, "value": value, "reason": "stolen in a test"}
+        admin.post("/revocations", json=body).raise_for_status()
+        wait_until(lambda: uses(victim) == {401}, what=f"{kind} revocation")
+        return time.monotonic() - began
+
+    problems = [] if uses(stolen) == uses(other) == {200} else ["tokens did not work before"]
+    took = revoke("token", jti, stolen)
+    if uses(other) != {200}:
+        problems.append("another token of the user was refused")
+    took = max(took, revoke("subject", sub, other))
+    time.sleep(1.1)  # tokens carry whole seconds
+    if uses(BANK_A | identity("customer-100", sub=sub)) != {200}:
+        problems.append("the user cannot log in again")
+    if took > 6:
+        problems.append(f"took {took:.1f}s")
+    report("Stolen token, then whole user, revoked", problems, f"both gateways refused within {took:.1f}s")
+
+
+def around_the_gateway() -> None:
+    """On the backend's own network, with a perfectly valid customer token."""
+    url = "http://bank-b-customer:8000/api/v1/accounts/acc-1001"
+    token = identity("bank-b-customer")
+    now = int(time.time())
+    wanted = hashlib.sha256(b"GET /api/v1/accounts/acc-1001").hexdigest()
+    claims = {"iss": "aegis-gateway", "aud": "bank-b-customer", "jti": "x", "exp": now + 30, "req": wanted}
+    forged = jwt.encode(claims, Ed25519PrivateKey.generate(), algorithm="EdDSA")
+    cases = {"none": {}, "forged": {"x-aegis-assertion": forged}, "empty": {"x-aegis-assertion": ""}}
+    codes = {name: http.get(url, headers=token | extra).status_code for name, extra in cases.items()}
+    problems = [f"{n}: {c}" for n, c in codes.items() if c != 401]
+    report("Secured bank called without the gateway", problems, "401 with a valid customer token")
+
+
+def gateways_agree() -> None:
+    def settled():
+        rows = operator("super_admin").get("/platform/gateways").raise_for_status().json()
+        live = rows[:2]
+        return live if len(live) == 2 and live[0]["bundle_seq"] == live[1]["bundle_seq"] else None
+
+    nodes = wait_until(settled, what="both gateways to report the same policies")
+    report("Both gateways report the same policies", [], f"bundle {nodes[0]['bundle_seq']}")
 
 
 def attack() -> None:
@@ -213,9 +286,20 @@ def attack() -> None:
     protocol_attacks(desk)
     api_key_lifecycle()
     operator_boundaries()
+    around_the_gateway()
+    revocation()
+    gateways_agree()
     abandoned_upload(desk)
     shared_rate_limit(desk)
     no_unexplained_events(desk)
+
+
+LABELS = {
+    "redis": "redis down",
+    "control-plane": "control-plane down",
+    "stale": "policies unconfirmed",
+    "gateway": "gateway down",
+}
 
 
 def degraded(case: str) -> None:
@@ -230,7 +314,7 @@ def degraded(case: str) -> None:
         return http.post(f"{GATEWAY}/api/v1/payments", json=body, headers=me).status_code
 
     def expect(name: str, got: int, *wanted: int) -> None:
-        report(f"[{case} down] {name}", [] if got in wanted else [f"got {got}, wanted {wanted}"], str(got))
+        report(f"[{LABELS[case]}] {name}", [] if got in wanted else [f"got {got}, wanted {wanted}"], str(got))
 
     if case == "redis":
         began = time.monotonic()
@@ -243,6 +327,11 @@ def degraded(case: str) -> None:
         expect("allowed request still works", read("acc-1002", me), 200)
         expect("authorization still enforced", read("acc-1001", me), 403)
         expect("authentication still enforced", read("acc-1001", BANK_A | identity("expired")), 401)
+        expect("critical route still works", pay(), 201, 429)
+    elif case == "stale":
+        expect("critical route is refused", pay(), 503)
+        expect("standard route continues", read("acc-1002", me), 200)
+        expect("authorization still enforced", read("acc-1001", me), 403)
     elif case == "gateway":
         before = seen("bank-a-customer")
         expect("no decision, no access", read("acc-1002", me), 500, 503, 504)

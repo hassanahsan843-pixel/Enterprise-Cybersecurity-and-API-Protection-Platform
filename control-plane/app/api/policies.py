@@ -1,3 +1,5 @@
+"""Policy changes need two people; the database enforces it (migration 0002)."""
+
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -6,54 +8,147 @@ from sqlalchemy import func, insert, select, update
 
 from app import compatibility
 from app.db import tenant_tx
-from app.models import PolicyIn
+from app.models import DecisionIn, PolicyIn, RollbackIn, VersionIn
 from app.security import Operator, audit, require
-from app.tables import policies
+from app.tables import approvals, policies, versions
 
 router = APIRouter(prefix="/policies", tags=["policies"])
 Reader = Annotated[Operator, Depends(require("policies:read"))]
 Writer = Annotated[Operator, Depends(require("policies:write"))]
+Approver = Annotated[Operator, Depends(require("policies:approve"))]
+
+OVERVIEW = select(
+    policies, versions.c.version, versions.c.enabled, versions.c.definition, versions.c.content_hash
+).outerjoin_from(policies, versions, versions.c.id == policies.c.active_version)
+HISTORY = select(
+    versions, approvals.c.decision, approvals.c.approver, approvals.c.comment, approvals.c.decided_at
+).outerjoin_from(versions, approvals, approvals.c.version_id == versions.c.id)
 
 
-@router.post("", status_code=201)
-async def create_policy(body: PolicyIn, op: Writer):
-    """New policies are drafts and have no effect until activated."""
-    values = {"name": body.name, "definition": body.definition.model_dump(mode="json")}
-    async with tenant_tx(op.tenant_id) as c:
-        row = (
-            await c.execute(insert(policies).values(tenant_id=op.tenant_id, created_by=op.subject, **values).returning(policies))
-        ).mappings().one()  # fmt: skip
-        await audit(c, op, "policy.create", "policy", row["id"], **values)
-    return row
-
-
-@router.get("")
-async def list_policies(op: Reader):
-    async with tenant_tx(op.tenant_id) as c:
-        return (await c.execute(select(policies).order_by(policies.c.name))).mappings().all()
-
-
-@router.get("/{policy_id}")
-async def get_policy(policy_id: UUID, op: Reader):
-    async with tenant_tx(op.tenant_id) as c:
-        row = (await c.execute(select(policies).where(policies.c.id == policy_id))).mappings().first()
+async def first(c, query):
+    row = (await c.execute(query)).mappings().first()
     if not row:
         raise HTTPException(404, "Not found")
     return row
 
 
-@router.post("/{policy_id}/{action}")
-async def change_state(policy_id: UUID, action: Literal["activate", "disable"], op: Writer):
-    status = "active" if action == "activate" else "disabled"
-    async with tenant_tx(op.tenant_id) as c:
-        row = (
-            await c.execute(
-                update(policies).where(policies.c.id == policy_id).values(status=status, updated_at=func.now()).returning(policies)
-            )
-        ).mappings().first()  # fmt: skip
-        if not row:
-            raise HTTPException(404, "Not found")
-        if status == "active":
-            await compatibility.check(c, activating=policy_id)
-        await audit(c, op, f"policy.{action}", "policy", policy_id, name=row["name"])
+async def propose(c, op: Operator, policy_id: UUID, definition: dict, enabled: bool, reason: str):
+    # Lock the policy so two proposals cannot take the same number.
+    await first(c, select(policies.c.id).where(policies.c.id == policy_id).with_for_update())
+    latest = select(func.coalesce(func.max(versions.c.version), 0)).where(versions.c.policy_id == policy_id)
+    values = {
+        "tenant_id": op.tenant_id,
+        "policy_id": policy_id,
+        "version": (await c.execute(latest)).scalar_one() + 1,
+        "definition": definition,
+        "enabled": enabled,
+        "reason": reason,
+        "created_by": op.subject,
+    }
+    row = (await c.execute(insert(versions).values(**values).returning(versions))).mappings().one()
+    await audit(
+        c, op, "policy.propose", "policy", policy_id,
+        version=row["version"], content_hash=row["content_hash"], enabled=enabled, reason=reason,
+    )  # fmt: skip
     return row
+
+
+@router.post("", status_code=201)
+async def create_policy(body: PolicyIn, op: Writer):
+    """Create a policy with a first version, which waits for approval."""
+    values = {"tenant_id": op.tenant_id, "name": body.name, "created_by": op.subject}
+    async with tenant_tx(op.tenant_id) as c:
+        policy = (await c.execute(insert(policies).values(**values).returning(policies))).mappings().one()
+        version = await propose(
+            c, op, policy["id"], body.definition.model_dump(mode="json"), True, body.reason
+        )
+    return {**policy, "proposed": version}
+
+
+@router.get("")
+async def list_policies(op: Reader):
+    async with tenant_tx(op.tenant_id) as c:
+        return (await c.execute(OVERVIEW.order_by(policies.c.name))).mappings().all()
+
+
+@router.get("/{policy_id}")
+async def get_policy(policy_id: UUID, op: Reader):
+    async with tenant_tx(op.tenant_id) as c:
+        return await first(c, OVERVIEW.where(policies.c.id == policy_id))
+
+
+@router.get("/{policy_id}/versions")
+async def list_versions(policy_id: UUID, op: Reader):
+    async with tenant_tx(op.tenant_id) as c:
+        await first(c, select(policies.c.id).where(policies.c.id == policy_id))
+        query = HISTORY.where(versions.c.policy_id == policy_id).order_by(versions.c.version.desc())
+        return (await c.execute(query)).mappings().all()
+
+
+@router.post("/{policy_id}/versions", status_code=201)
+async def propose_version(policy_id: UUID, body: VersionIn, op: Writer):
+    """Propose new content. `enabled: false` proposes switching the policy off."""
+    async with tenant_tx(op.tenant_id) as c:
+        definition = body.definition.model_dump(mode="json")
+        return await propose(c, op, policy_id, definition, body.enabled, body.reason)
+
+
+@router.post("/{policy_id}/rollback", status_code=201)
+async def rollback(policy_id: UUID, body: RollbackIn, op: Writer):
+    """Propose the content of an earlier version again. History is not rewritten."""
+    async with tenant_tx(op.tenant_id) as c:
+        wanted = (versions.c.policy_id == policy_id) & (versions.c.version == body.to_version)
+        old = await first(c, select(versions).where(wanted))
+        return await propose(c, op, policy_id, old["definition"], old["enabled"], body.reason)
+
+
+# Before the next route, which would read "activate" as a decision.
+@router.post("/{policy_id}/versions/{version}/activate")
+async def activate(policy_id: UUID, version: int, op: Writer):
+    async with tenant_tx(op.tenant_id) as c:
+        await first(c, select(policies.c.id).where(policies.c.id == policy_id).with_for_update())
+        wanted = (versions.c.policy_id == policy_id) & (versions.c.version == version)
+        row = await first(c, HISTORY.where(wanted))
+        if row["decision"] != "approved":
+            raise HTTPException(409, "This version is not approved")
+        current = (await c.execute(OVERVIEW.where(policies.c.id == policy_id))).mappings().one()
+        if current["version"] and version <= current["version"]:
+            # Otherwise one person could bring back an old, weaker approval.
+            raise HTTPException(409, "Use rollback to return to earlier content")
+        change = update(policies).where(policies.c.id == policy_id)
+        await c.execute(change.values(active_version=row["id"], updated_at=func.now()))
+        if row["enabled"]:
+            await compatibility.check(c, activating=policy_id)
+        await audit(
+            c, op, "policy.activate", "policy", policy_id, version=version, content_hash=row["content_hash"]
+        )
+        return await first(c, OVERVIEW.where(policies.c.id == policy_id))
+
+
+@router.post("/{policy_id}/versions/{version}/{decision}")
+async def decide(
+    policy_id: UUID, version: int, decision: Literal["approve", "reject"], body: DecisionIn, op: Approver
+):
+    async with tenant_tx(op.tenant_id) as c:
+        wanted = (versions.c.policy_id == policy_id) & (versions.c.version == version)
+        row = await first(c, select(versions).where(wanted))
+        if row["created_by"] == op.subject:
+            raise HTTPException(409, "Someone other than the author must decide")
+        # What the approver read must be what is stored.
+        if body.content_hash != row["content_hash"]:
+            raise HTTPException(409, "content_hash does not match this version")
+        values = {
+            "tenant_id": op.tenant_id,
+            "version_id": row["id"],
+            "content_hash": row["content_hash"],
+            "author": row["created_by"],
+            "approver": op.subject,
+            "decision": "approved" if decision == "approve" else "rejected",
+            "comment": body.comment,
+        }
+        done = (await c.execute(insert(approvals).values(**values).returning(approvals))).mappings().one()
+        await audit(
+            c, op, f"policy.{decision}", "policy", policy_id,
+            version=version, content_hash=row["content_hash"], author=row["created_by"],
+        )  # fmt: skip
+    return done
