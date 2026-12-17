@@ -42,8 +42,11 @@ def analysts() -> dict[str, httpx.Client]:
 
 
 def event_for(analyst: httpx.Client, request_id: str) -> dict:
+    """The decision. Policies that only watch add events of their own."""
+
     def find():
-        return analyst.get("/events", params={"request_id": request_id}).raise_for_status().json()
+        found = analyst.get("/events", params={"request_id": request_id}).raise_for_status().json()
+        return [e for e in found if e["action"] != "MONITORED"]
 
     return wait_until(find, seconds=10, what=f"event for request {request_id}")[0]
 
@@ -323,14 +326,7 @@ def backends_at_runtime() -> None:
     for kind, host in {"inside": "control-plane", "good": "bank-a-customer"}.items():
         name, paths[kind] = f"probe-{kind}-{run}", f"/probe-{kind}-{run}"
         seed.backend(platform, "bank-a", name, host)
-        api = admin.post("/apis", json={"name": name, "upstream": name}).raise_for_status().json()
-        operation = {"get": {"deprecated": True, "responses": {"200": {"description": "ok"}}}}
-        document = {
-            "openapi": "3.0.3",
-            "info": {"title": name, "version": "1"},
-            "paths": {paths[kind]: operation},
-        }
-        admin.post(f"/apis/{api['id']}/import-openapi", json=document).raise_for_status()
+        probe(admin, name, name, deprecated=True)
         seed.activate(admin, second, name, seed.allow(paths[kind], ["GET"], public=True), "Test of routes")
     ask = {kind: lambda p=path: http.get(GATEWAY + p, headers=BANK_A) for kind, path in paths.items()}
 
@@ -449,7 +445,7 @@ def detected(desk: dict[str, httpx.Client]) -> None:
         for n in range(5):
             ask(f"/api/v1/accounts/acc-9{n:03}", me)
 
-    def probe(me: dict) -> None:
+    def invalid_requests(me: dict) -> None:
         for wrong in ({"amount": -1}, {"admin": True}):
             ask("/api/v1/payments", me, "POST", json=PAYMENT | wrong)
         ask("/api/v1/payments", me, "POST", content="{")
@@ -469,7 +465,7 @@ def detected(desk: dict[str, httpx.Client]) -> None:
         "object_enumeration": (enumerate_accounts, 85),
         "function_abuse": (other_functions, 70),
         "rate_limit_abuse": (hammer, 40),
-        "schema_probing": (probe, 45),
+        "schema_probing": (invalid_requests, 45),
     }
     for rule, (act, risk) in attacks.items():
         for n in range(3):
@@ -555,6 +551,135 @@ def false_alarms(desk: dict[str, httpx.Client]) -> None:
     report("50 ordinary customers with mistakes", blamed, "no alert")
 
 
+def probe(admin, name: str, upstream: str, **operation) -> str:
+    """A new endpoint at run time. The bank answers it with 404."""
+    path = f"/{name}"
+    api = admin.post("/apis", json={"name": name, "upstream": upstream}).raise_for_status().json()
+    document = {
+        "openapi": "3.0.3",
+        "info": {"title": name, "version": "1"},
+        "paths": {path: {"get": {"responses": {"200": {"description": "ok"}}} | operation}},
+    }
+    admin.post(f"/apis/{api['id']}/import-openapi", json=document).raise_for_status()
+    return path
+
+
+def risk_decides(desk: dict[str, httpx.Client]) -> None:
+    """An attacker is stopped everywhere. The owner of the account can get back in."""
+    admin, second, analyst = operator("bank-a-admin"), operator("bank-a-reviewer"), desk["bank-a"]
+    run = uuid4().hex[:8]
+    path = probe(admin, f"probe-risk-{run}", "bank-a-customer")
+    seed.activate(admin, second, f"probe-{run}", seed.allow(path, ["GET"], ["customer"]), "Test of risk")
+
+    def person(name: str, **claims) -> dict:
+        return identity("customer-200", sub=f"{name}-{run}", **claims)
+
+    def answers(me: dict) -> set[int]:
+        return {ask(path, me) for _ in range(8)}  # enough to meet both gateways
+
+    wait_until(lambda: answers(person("bystander")) == {404}, what="the new endpoint")
+    seed.activate(admin, second, f"risk-{run}", seed.risk(path, "enforce"), "Test of risk")
+
+    def settled(me: dict, code: int, what: str) -> float:
+        began = time.monotonic()
+        wait_until(lambda: answers(me) == {code}, what=what)
+        return time.monotonic() - began
+
+    problems = []
+    thief = person("thief")
+    for n in range(5):
+        ask(f"/api/v1/accounts/acc-9{n:03}", thief)
+    took = settled(thief, 403, "the attacker to be blocked")
+    before = seen("bank-a-customer")
+    reply = http.get(GATEWAY + path, headers=BANK_A | thief)
+    if seen("bank-a-customer") != before:
+        problems.append("a blocked request reached the backend")
+    if (reason := event_for(analyst, reply.headers["x-request-id"])["reason_code"]) != "RISK_BLOCKED":
+        problems.append(f"event says {reason}")
+    if answers(person("thief", acr="mfa", auth_time=int(time.time()) + 1)) != {403}:
+        problems.append("a new login undid the block")
+    if took > 5:
+        problems.append(f"took {took:.1f}s")
+    if answers(person("bystander")) != {404}:
+        problems.append("someone else at the same address is refused")
+    report("Attacker is blocked on another endpoint", problems, f"after {took:.1f}s; others are not affected")
+
+    problems, me = [], person("careless")
+    strong_before = person("careless", acr="mfa", auth_time=int(time.time()) - 5)
+    for _ in range(10):  # the same foreign object again and again
+        ask("/api/v1/accounts/acc-1001", me)
+    settled(me, 401, "the challenge")
+    header = http.get(GATEWAY + path, headers=BANK_A | me).headers["www-authenticate"]
+    if "insufficient_user_authentication" not in header or 'acr_values="mfa"' not in header:
+        problems.append(f"challenge says {header}")
+    time.sleep(1.1)  # tokens carry whole seconds
+    now = int(time.time())
+    for name, claims, want in (
+        ("strong login before the attack", None, 401),
+        ("new login without second factor", {"auth_time": now}, 401),
+        ("new login with second factor", {"acr": "mfa", "auth_time": now}, 404),
+    ):
+        got = answers(person("careless", **claims) if claims else strong_before)
+        if got != {want}:
+            problems.append(f"{name}: {got}")
+    if ask("/api/v1/accounts/acc-1001", person("careless", acr="mfa", auth_time=now)) != 403:
+        problems.append("the login gave access to a foreign account")
+    report("Suspicious customer logs in again", problems, "only a new, strong login works")
+
+    body = {"entity_kind": "user", "entity_id": f"thief-{run}", "reason": "Penetration test by our team"}
+    analyst.post("/risk/resets", json=body).raise_for_status()
+    took = settled(thief, 404, "the reset")
+    report("Analyst lifts a wrong block", [f"took {took:.1f}s"] if took > 8 else [], f"after {took:.1f}s")
+
+
+def business_flows(desk: dict[str, httpx.Client]) -> None:
+    """Payments that are each allowed, but not together."""
+    run, url = uuid4().hex[:8], "/api/v1/payments"
+
+    def pay(me: dict, amount: int = 1, to: str = "acc-1001") -> httpx.Response:
+        body = PAYMENT | {"amount": amount, "to_account": to}
+        return httpx.post(GATEWAY + url, headers=BANK_A | me, json=body, timeout=10)
+
+    me, problems = identity("customer-200", sub=f"mule-{run}"), []
+    codes = [pay(me, to=f"acc-{2000 + n}").status_code for n in range(6)]
+    if 403 in codes[:5] or codes[5] != 403:
+        problems.append(f"six recipients: {codes}")
+    if pay(me, to="acc-2000").status_code == 403:
+        problems.append("a known recipient is refused")
+    report("Sixth new recipient in ten minutes", problems, "refused; known recipients still work")
+
+    # Ten payments of 10,000 at once, through both gateways. The day allows 50,000.
+    me = identity("customer-200", sub=f"drain-{run}")
+    before = seen("bank-a-customer")
+    with ThreadPoolExecutor(10) as pool:
+        replies = list(pool.map(lambda _: pay(me, 10_000), range(10)))
+    refused = [r for r in replies if r.status_code == 403]
+    events = [event_for(desk["bank-a"], r.headers["x-request-id"]) for r in replies]
+    problems = [] if len(refused) == 5 else [f"{len(refused)} refused"]
+    if seen("bank-a-customer") - before != 5:
+        problems.append("the backend received another number")
+    if {e["reason_code"] for e in events} != {"ALLOWED", "FLOW_LIMIT_EXCEEDED"}:
+        problems.append(f"events say { {e['reason_code'] for e in events} }")
+    if len({e["gateway_id"] for e in events}) < 2:
+        problems.append("only one gateway took part")
+    report("Emptying an account with valid payments", problems, "exactly 5 of 10 passed")
+
+    me, problems = identity("customer-200", sub=f"hasty-{run}"), []
+    reply = http.get(f"{GATEWAY}/api/v1/reports/rep-2", headers=BANK_A | me)
+    if (
+        reply.status_code != 403
+        or event_for(desk["bank-a"], reply.headers["x-request-id"])["reason_code"] != "FLOW_STEP_MISSING"
+    ):
+        problems.append(f"without the first step: {reply.status_code}")
+    ask("/api/v1/accounts/acc-1001", me)  # refused, so the step did not happen
+    if ask("/api/v1/reports/rep-2", me) != 403:
+        problems.append("a refused step counts")
+    ask("/api/v1/accounts/acc-1002", me)
+    if ask("/api/v1/reports/rep-2", me) == 403:
+        problems.append("still refused after the first step")
+    report("Skipping a step of a process", problems, "refused until the step succeeded")
+
+
 def attack() -> None:
     desk = analysts()
     for s in scenarios["scenarios"]:
@@ -573,6 +698,8 @@ def attack() -> None:
     shared_rate_limit(desk)
     detected(desk)
     false_alarms(desk)
+    risk_decides(desk)
+    business_flows(desk)
     no_unexplained_events(desk)
 
 
@@ -656,6 +783,8 @@ def degraded(case: str) -> None:
         report("[redis down] the refusal is quick", [] if took < 0.5 else [f"{took:.2f}s"], f"{took:.2f}s")
         expect("standard route uses the local limit", read("acc-1002", me), 200)
         expect("authorization still enforced", read("acc-1001", me), 403)
+        report_2 = http.get(f"{GATEWAY}/api/v1/reports/rep-2", headers=me).status_code
+        expect("route with a flow limit is refused", report_2, 503)
     elif case == "control-plane":
         expect("allowed request still works", read("acc-1002", me), 200)
         expect("authorization still enforced", read("acc-1001", me), 403)

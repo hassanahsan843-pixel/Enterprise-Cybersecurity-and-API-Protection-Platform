@@ -217,13 +217,14 @@ services:
       migrate: { condition: service_completed_successfully }
     restart: unless-stopped
 
-  # Finds attacks in the stream. It can only report: no request waits for it.
+  # Finds attacks in the stream. No request waits for it.
   detector:
     image: aegis-gateway:local
     command: [detector]
     environment:
       AEGIS_KAFKA_ADDR: kafka:9092
       AEGIS_KAFKA_PASSWORD: ${AEGIS_KAFKA_DETECTOR_PASSWORD:?}
+      AEGIS_REDIS_PASSWORD: ${AEGIS_REDIS_PASSWORD:?}
       AEGIS_EVENTS_URL: postgres://aegis_ingest:${AEGIS_INGEST_PASSWORD:?}@postgres/aegis
     networks: [core, events]
     read_only: true

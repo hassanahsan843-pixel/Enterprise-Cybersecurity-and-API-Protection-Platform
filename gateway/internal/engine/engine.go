@@ -52,6 +52,12 @@ var verdicts = map[string]Verdict{
 	"TOKEN_SIGNATURE_INVALID":  {401, "AUTHENTICATION_FAILURE", "HIGH"},
 	"TOKEN_EXPIRED":            {401, "AUTHENTICATION_FAILURE", "LOW"},
 	"TOKEN_REVOKED":            {401, "AUTHENTICATION_FAILURE", "HIGH"},
+	"RISK_CHALLENGE":           {401, "POLICY_BLOCK", "MEDIUM"},
+	"RISK_BLOCKED":             {403, "POLICY_BLOCK", "HIGH"},
+	"RISK_UNAVAILABLE":         {503, "GATEWAY_ERROR", "HIGH"},
+	"FLOW_LIMIT_EXCEEDED":      {403, "POLICY_BLOCK", "HIGH"},
+	"FLOW_STEP_MISSING":        {403, "POLICY_BLOCK", "MEDIUM"},
+	"FLOW_UNAVAILABLE":         {503, "GATEWAY_ERROR", "HIGH"},
 	"POLICY_STALE":             {503, "GATEWAY_ERROR", "CRITICAL"},
 	"TOKEN_WRONG_AUDIENCE":     {401, "AUTHENTICATION_FAILURE", "MEDIUM"},
 	"TOKEN_WRONG_TYPE":         {401, "AUTHENTICATION_FAILURE", "MEDIUM"},
@@ -111,6 +117,8 @@ type Engine struct {
 	Stale    func() bool
 	Verifier *auth.Verifier
 	Limiter  Limiter
+	Risks    Risks
+	Flows    Flows
 	// Flood caps requests per address and replica before any costly work.
 	Flood      *ratelimit.Local
 	FloodRate  rate.Limit
@@ -130,6 +138,7 @@ type Request struct {
 	Principal  *auth.Principal
 	PolicyID   string        // policy that decided
 	RetryAfter time.Duration // for 429
+	StepUp     StepUp        // for RISK_CHALLENGE
 	Monitored  []Monitored   // rules that matched in monitor mode
 	params     map[string]string
 	body       map[string]string // nil until it is read
@@ -190,6 +199,9 @@ func (e *Engine) Headers(ctx context.Context, r *Request) (reason string, needBo
 	if reason != "" {
 		return reason, false
 	}
+	if reason := e.risk(ctx, r); reason != "" {
+		return reason, false
+	}
 	if reason := e.limit(ctx, r); reason != "" {
 		return reason, false
 	}
@@ -199,10 +211,10 @@ func (e *Engine) Headers(ctx context.Context, r *Request) (reason string, needBo
 	if reason, needBody = r.checkBodyHeaders(); reason != allowed || needBody {
 		return reason, needBody
 	}
-	if first.Outcome == "allow" {
-		return allowed, false
-	}
 	r.body = map[string]string{} // there is none, which is now certain
+	if first.Outcome == "allow" {
+		return e.finish(ctx, r), false
+	}
 	return e.settle(ctx, r), false
 }
 
@@ -240,9 +252,9 @@ func (e *Engine) authenticate(ctx context.Context, snap *policy.Snapshot, r *Req
 
 func (e *Engine) limit(ctx context.Context, r *Request) string {
 	for _, l := range r.Route.Limits {
-		who := "ip:" + r.IP.String()
-		if !l.ByIP && r.Principal != nil {
-			who = r.Principal.Kind + ":" + r.Principal.ID
+		who := r.caller()
+		if l.ByIP {
+			who = "ip:" + r.IP.String()
 		}
 		key := "aegis:{" + r.Tenant.ID + "}:rl:" + l.PolicyID + ":" + who
 		wait, err := e.Limiter.Allow(ctx, key, l.Requests, l.Window)

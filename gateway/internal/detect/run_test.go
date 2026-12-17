@@ -3,9 +3,11 @@ package detect
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,6 +18,7 @@ import (
 
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/events"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/pipeline"
+	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/risk"
 )
 
 // lab is one topic, with a real Kafka and database.
@@ -27,6 +30,7 @@ type lab struct {
 	who     string
 	db      *pgx.Conn
 	sender  pipeline.Sender
+	scores  *scores // what gateways were told, if set
 }
 
 func dial(t *testing.T, user string, opts ...kgo.Opt) (*kgo.Client, error) {
@@ -80,6 +84,9 @@ func newLab(t *testing.T) *lab {
 func (l *lab) start() (stop func()) {
 	l.t.Helper()
 	d := &Detector{Database: os.Getenv("TEST_EVENTS_URL"), Topic: l.topic, Connect: func(o ...kgo.Opt) (*kgo.Client, error) { return dial(l.t, "detector", o...) }}
+	if l.scores != nil {
+		d.Scores = l.scores
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { d.Run(ctx); close(done) }()
@@ -260,7 +267,7 @@ func TestProfilesAreKept(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &session{db: l.db, engine: NewEngine(rules)}
+	s := &session{db: l.db, engine: NewEngine(rules), hot: map[Entity]bool{}}
 	if err := s.load(context.Background(), nil); err != nil {
 		t.Fatal(err)
 	}
@@ -315,5 +322,90 @@ func TestBotnetCannotBuryTheList(t *testing.T) {
 	}
 	if created != newAlertsPerHour || blamed != newAlertsPerHour+20 {
 		t.Errorf("%d alerts and %d risk scores for %d attackers", created, blamed, newAlertsPerHour+20)
+	}
+}
+
+type scores struct {
+	mu   sync.Mutex
+	last map[risk.Entity]risk.Score
+	fail bool
+}
+
+func (s *scores) Publish(_ context.Context, list map[risk.Entity]risk.Score) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.fail {
+		return errors.New("redis is down")
+	}
+	for e, v := range list {
+		s.last[e] = v
+	}
+	return nil
+}
+
+func (s *scores) of(id string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for e, v := range s.last {
+		if e.ID == id {
+			return v.Value
+		}
+	}
+	return -1
+}
+
+func (s *scores) set(fail bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.fail = fail
+	s.last = map[risk.Entity]risk.Score{}
+}
+
+func TestGatewaysLearnTheRisk(t *testing.T) {
+	l := newLab(t)
+	out := &scores{last: map[risk.Entity]risk.Score{}, fail: true}
+	l.scores = out
+	stop := l.start()
+	l.send(l.denied("/1"), l.denied("/2"), l.denied("/3"))
+	l.marker()
+	out.set(false) // Redis comes back, without any new event
+	l.until("the score after an outage", func() bool { return out.of(l.who) == 85 })
+	stop()
+	out.set(false) // and here it lost everything while the detector was away
+	defer l.start()()
+	l.until("the score after a restart", func() bool { return out.of(l.who) >= 84 })
+}
+
+func TestReset(t *testing.T) {
+	rules, err := Rules()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &world{NewEngine(rules), t, map[string]int{}}
+	attack := func(from time.Duration) {
+		for i := range 3 {
+			w.send(from+time.Duration(i)*time.Second, "user:eve", "198.51.100.7", "OBJECT_NOT_OWNED", from.String()+strconv.Itoa(i))
+		}
+	}
+	attack(0)
+	eve := Entity{tenant, "user", "eve"}
+	clear(w.RiskChanged)
+	w.Settings.Reset = map[Entity]time.Time{eve: start.Add(time.Minute)}
+	w.ApplyResets()
+	if w.score("user", "eve", time.Minute) != 0 || !w.RiskChanged[eve] {
+		t.Error("the reset had no effect")
+	}
+	attack(30 * time.Second) // delivered late, but from before the reset
+	if w.score("user", "eve", time.Minute) != 0 {
+		t.Error("an old event brought the risk back")
+	}
+	attack(2 * time.Minute)
+	if got := w.score("user", "eve", 2*time.Minute); got != 85 {
+		t.Error("a new attack after the reset gives ", got)
+	}
+	clear(w.RiskChanged)
+	w.ApplyResets() // runs every few seconds
+	if len(w.RiskChanged) != 0 || w.score("user", "eve", 2*time.Minute) != 85 {
+		t.Error("the same reset worked twice")
 	}
 }

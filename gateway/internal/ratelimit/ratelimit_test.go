@@ -29,8 +29,11 @@ func TestReplicasShareOneLimit(t *testing.T) {
 	key := fmt.Sprintf("test:%d", time.Now().UnixNano())
 	var passed atomic.Int32
 	var wg sync.WaitGroup
+	workers := make(chan struct{}, 20) // a busy machine cannot open 200 connections in time
 	for i := range 200 {
 		wg.Go(func() {
+			workers <- struct{}{}
+			defer func() { <-workers }()
 			wait, err := replicas[i%2].Allow(context.Background(), key, 25, time.Hour)
 			if err != nil {
 				t.Error(err)

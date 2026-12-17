@@ -8,10 +8,11 @@ flowchart LR
   gw -.->|"who owns this? (through Envoy)"| bank
   routes[Route server] -->|checked addresses| envoy
   cp --> routes
-  gw <-->|shared counters| redis[(Redis)]
+  gw <-->|"counters, risk"| redis[(Redis)]
   gw -->|events| kafka[(Kafka)]
   kafka --> proc[Processor] --> pg[(PostgreSQL)]
   kafka --> det[Detector] -->|alerts, risk| pg
+  det -->|risk scores| redis
   gw -->|polls every 2 s| cp[Control plane, FastAPI]
   cp <--> pg
   admin([Administrator]) --> cp
@@ -24,10 +25,10 @@ flowchart LR
 | Route server | Resolves backend names and gives Envoy only permitted addresses | Listen on the network |
 | Control plane | Tenants, APIs, specifications, policies, keys, events | Take part in live traffic |
 | Processor | Checks events and stores them | Decide about a request |
-| Detector | Finds attacks that span several requests, and scores risk | Allow or refuse a request |
+| Detector | Finds attacks that span several requests, and scores risk | Give anyone access |
 | Kafka | Holds events until they are stored and analysed | Delay a request |
 | PostgreSQL | Stores everything; row-level security separates tenants | Rely on the application to filter |
-| Redis | Rate limit counters | Hold anything that must survive |
+| Redis | Rate and flow counters, copies of risk scores | Hold anything that must survive |
 
 ## One request
 
@@ -40,11 +41,13 @@ Checks run in this order, cheapest first, and stop at the first failure.
 5. **Address rules**
 6. **Credentials**: signature, issuer, audience, type and expiry, or an API key
 7. **Authorization**: a policy must allow the role and the caller's attributes
-8. **Rate limit**, shared by all replicas
-9. **Parameters and body** against the schema; undeclared fields are refused
-10. **Ownership** of the object: from the token, by asking the backend, or from the reply ([ADR 0008](adr/0008-authorization-depth.md))
-11. **Reply fields** are removed or masked where a policy says so
-12. **Event** with a reason code; the client sees only a status and a request ID
+8. **Risk** of the caller, where a policy uses it: a new login is required, or the request is refused
+9. **Rate limit**, shared by all replicas
+10. **Parameters and body** against the schema; undeclared fields are refused
+11. **Ownership** of the object: from the token, by asking the backend, or from the reply ([ADR 0008](adr/0008-authorization-depth.md))
+12. **Business flow**: totals, different targets and order of steps over time ([ADR 0011](adr/0011-risk-and-flow-policies.md))
+13. **Reply fields** are removed or masked where a policy says so
+14. **Event** with a reason code; the client sees only a status and a request ID
 
 The gateway sets `x-aegis-upstream`, and Envoy routes by that header alone. Without a decision there is no route, so a gateway failure cannot open access.
 
@@ -77,12 +80,15 @@ The detector reads every event and applies [rules](../gateway/internal/detect/ru
 | Functions of another role | The user or API key |
 | Far above the rate limit, or far more traffic than usual | The user or API key |
 | Many kinds of invalid requests | The user or API key |
+| Keeps running into a business-flow limit | The user or API key |
 | API key refused repeatedly in a network that is new to it | The API key |
 | Many invalid credentials | The address |
 | Search for undocumented endpoints | The address |
 | Deprecated endpoint in use, or an unusual surge | The endpoint |
 
-`GET /api/v1/alerts` lists alerts, `/risk` the current scores with their causes, and `/rules` the rules. Analysts handle alerts; changing rules and suppressing findings needs an administrator.
+`GET /api/v1/alerts` lists alerts, `/risk` the current scores with their causes, and `/rules` the rules. Analysts handle alerts; changing rules and suppressing findings needs an administrator. `POST /risk/resets` lifts a risk score that was wrong.
+
+What a score does is decided by `risk` policies. The lab only records what they would do.
 
 ## Networks
 
@@ -98,10 +104,10 @@ The detector reads every event and applies [rules](../gateway/internal/detect/ru
 
 | Stopped | Effect |
 |---|---|
-| Redis | Critical routes return 503. Others use half the limit, counted per replica |
+| Redis | Critical routes, and routes with a flow limit, return 503. Others use half the limit, counted per replica, and ignore risk |
 | Control plane, PostgreSQL | Enforcement continues, also after a gateway restart. Events wait in Kafka |
 | Processor | Enforcement and detection continue. Events wait in Kafka |
-| Detector | Enforcement continues. Attacks in the meantime are reported after the restart |
+| Detector | Enforcement continues with fading risk scores. Attacks in the meantime are reported after the restart |
 | Kafka | Enforcement continues. Events about blocked requests go to disk, the others wait in memory ([ADR 0009](adr/0009-event-pipeline.md)) |
 | Gateway | Every request fails, public ones included |
 | Control plane, for over an hour | Critical routes return 503, because policies can no longer be confirmed. Others continue |
@@ -126,6 +132,7 @@ The control plane checks a policy against the imported specifications before act
 - When a server's address is reused, requests can reach the wrong backend for a few seconds. Backends that check the assertion refuse them. TLS with verified names closes this in G7.
 - A dry run covers at most the latest 5,000 requests, and cannot repeat decisions that depend on a token or body.
 - Only OpenAPI 3.0 and JSON bodies up to 64 KB. Schemas using `allOf`, `anyOf` or `oneOf` keep undeclared fields unless they say `additionalProperties: false`.
-- Detection only reports. Risk does not influence decisions until G3c, and thresholds are not calibrated until G5.
+- Risk thresholds are not calibrated until G5. Use monitor mode before enforcing them.
+- Flow limits start again from zero when Redis restarts, and count per caller, not per person.
 - Detection misses attackers who stay below every threshold or change address for each attempt.
 - Events still in memory are lost if a gateway crashes, and events about allowed requests also if it restarts while Kafka is down.

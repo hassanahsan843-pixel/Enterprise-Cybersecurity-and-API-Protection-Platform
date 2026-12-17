@@ -15,6 +15,7 @@ import (
 
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/detect"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/pipeline"
+	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/risk"
 )
 
 // runProcessor stores events. Only it and the detector have database access.
@@ -38,8 +39,10 @@ func runProcessor() error {
 func runDetector() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	rdb := redisFromEnv()
+	defer rdb.Close()
 	return serve(ctx, "detector", &detect.Detector{
-		Database: os.Getenv("AEGIS_EVENTS_URL"), Topic: pipeline.Standard.Raw,
+		Database: os.Getenv("AEGIS_EVENTS_URL"), Topic: pipeline.Standard.Raw, Scores: risk.NewStore(rdb),
 		Connect: func(opts ...kgo.Opt) (*kgo.Client, error) { return pipeline.Connect("detector", opts...) },
 	})
 }

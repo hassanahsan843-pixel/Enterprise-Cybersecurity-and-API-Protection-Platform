@@ -28,10 +28,12 @@ import (
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/bundle"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/engine"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/events"
+	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/flow"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/owners"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/pipeline"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/proxy"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/ratelimit"
+	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/risk"
 )
 
 const (
@@ -98,6 +100,14 @@ func keyFromEnv(name string) ([]byte, error) {
 	return key, nil
 }
 
+func redisFromEnv() *redis.Client {
+	return redis.NewClient(&redis.Options{
+		Addr: env("AEGIS_REDIS_ADDR", "redis:6379"), Password: os.Getenv("AEGIS_REDIS_PASSWORD"),
+		DialTimeout: 100 * time.Millisecond, ReadTimeout: 100 * time.Millisecond, WriteTimeout: 100 * time.Millisecond,
+		PoolSize: 50, MaxRetries: -1, ContextTimeoutEnabled: true,
+	})
+}
+
 func run() error {
 	pepper, token := os.Getenv("AEGIS_KEY_PEPPER"), os.Getenv("AEGIS_GATEWAY_TOKEN")
 	if len(pepper) < 32 || len(token) < 32 {
@@ -133,11 +143,7 @@ func run() error {
 	defer broker.Close()
 	sink := events.NewQueue(pipeline.Sender{Client: broker}, env("AEGIS_SPOOL_DIR", "/data/spool"))
 
-	rdb := redis.NewClient(&redis.Options{
-		Addr: env("AEGIS_REDIS_ADDR", "redis:6379"), Password: os.Getenv("AEGIS_REDIS_PASSWORD"),
-		DialTimeout: 100 * time.Millisecond, ReadTimeout: 100 * time.Millisecond, WriteTimeout: 100 * time.Millisecond,
-		PoolSize: 50, MaxRetries: -1, ContextTimeoutEnabled: true,
-	})
+	rdb := redisFromEnv()
 	defer rdb.Close()
 
 	host, err := os.Hostname()
@@ -157,6 +163,7 @@ func run() error {
 		Engine: &engine.Engine{
 			Owners:   owners.New(env("AEGIS_OWNER_SOCKET", "/run/aegis/owners.sock"), signer.OwnerLookup),
 			Snapshot: policies.Snapshot, Stale: policies.Stale, Verifier: verifier, Limiter: ratelimit.New(rdb),
+			Risks: risk.NewStore(rdb), Flows: flow.NewStore(rdb),
 			Flood: ratelimit.NewLocal(), FloodRate: rate.Limit(flood), FloodBurst: flood * 2,
 		},
 		Sink: sink, GatewayID: host, Signer: signer,

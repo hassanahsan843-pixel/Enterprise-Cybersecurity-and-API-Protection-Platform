@@ -124,6 +124,24 @@ async def test_suppressions_end(ingest, tenant, admin):
     assert (await admin.get("/api/v1/suppressions")).json() == []
 
 
+async def test_risk_reset(tenant):
+    body = {"entity_kind": "user", "entity_id": "eve", "reason": "a test by our own team"}
+    async with as_role("security_analyst", tenant) as c:
+        assert (await c.post("/api/v1/risk/resets", json={**body, "reason": "x"})).status_code == 422
+        assert (
+            await c.post("/api/v1/risk/resets", json={**body, "created_at": "2099-01-01"})
+        ).status_code == 422
+        assert (await c.post("/api/v1/risk/resets", json=body)).status_code == 201
+    async with db.tenant_tx(UUID(tenant)) as c:
+        row = (
+            (await c.execute(select(audit_logs).where(audit_logs.c.action == "risk.reset"))).mappings().one()
+        )
+        assert row["target_id"] == "eve" and row["detail"]["reason"] == body["reason"]
+    with pytest.raises(DBAPIError, match="permission denied"):
+        async with db.tenant_tx(UUID(tenant)) as c:
+            await c.execute(text("INSERT INTO risk_resets (created_at) VALUES ('2099-01-01')"))
+
+
 async def test_risk_decays(ingest, tenant, admin):
     now = datetime.now(UTC)
     async with ingest.begin() as c:

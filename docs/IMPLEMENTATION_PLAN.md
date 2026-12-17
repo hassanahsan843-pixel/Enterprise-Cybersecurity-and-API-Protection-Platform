@@ -728,13 +728,14 @@ Revocations travel in the signed bundle instead of Redis; see [ADR 0006](adr/000
 7. CHALLENGE and risk policy; business-flow policy.
 8. Egress listener; Coraza in monitor mode.
 
-Delivered in three parts:
+Delivered in four parts:
 
 | Part | Items above | State |
 |---|---|---|
 | G3a | 1 and 2, without enrichment, which comes with the rules that use it | Complete |
 | G3b | 3 to 6, without the copy of risk scores for the gateway, which comes with the policy that uses it | Complete |
-| G3c | 7 and 8 | Next |
+| G3c | 7 | Complete |
+| G3d | 8 | Next |
 
 Distributed tracing moves to G7, with the tools to view it. The request ID links response, event and log.
 

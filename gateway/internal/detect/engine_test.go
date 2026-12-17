@@ -36,7 +36,7 @@ func ptr(s string) *string { return &s }
 var types = map[string]string{
 	"ALLOWED": "REQUEST_ALLOWED", "OBJECT_NOT_OWNED": "AUTHORIZATION_FAILURE", "ROLE_REQUIRED": "AUTHORIZATION_FAILURE",
 	"TOKEN_SIGNATURE_INVALID": "AUTHENTICATION_FAILURE", "TOKEN_EXPIRED": "AUTHENTICATION_FAILURE", "RATE_LIMITED": "RATE_LIMIT_EXCEEDED",
-	"BODY_SCHEMA_INVALID": "SCHEMA_VIOLATION", "UNKNOWN_ENDPOINT": "UNKNOWN_ENDPOINT", "RISK_TOO_HIGH": "POLICY_BLOCK",
+	"BODY_SCHEMA_INVALID": "SCHEMA_VIOLATION", "UNKNOWN_ENDPOINT": "UNKNOWN_ENDPOINT", "RISK_BLOCKED": "POLICY_BLOCK", "RISK_CHALLENGE": "POLICY_BLOCK", "FLOW_LIMIT_EXCEEDED": "POLICY_BLOCK",
 }
 
 // who is "user:x", "api_key:x" or empty.
@@ -188,10 +188,18 @@ func TestRisk(t *testing.T) {
 	}
 	// Being refused because of the risk must not keep it high.
 	for i := range 500 {
-		w.send(time.Duration(i)*time.Second, "user:eve", "198.51.100.7", "RISK_TOO_HIGH", "/accounts/1")
+		for _, reason := range []string{"RISK_BLOCKED", "RISK_CHALLENGE"} {
+			w.send(time.Duration(i)*time.Second, "user:eve", "198.51.100.7", reason, "/accounts/1")
+		}
 	}
 	if at(15) != 43 {
 		t.Errorf("our own refusals changed the risk to %d", at(15))
+	}
+	for i := range 5 {
+		w.send(time.Duration(i)*time.Second, "user:mule", "198.51.100.7", "FLOW_LIMIT_EXCEEDED", "/pay")
+	}
+	if got := w.score("user", "mule", 4*time.Second); got != 55 {
+		t.Errorf("running into a flow limit five times gives %d", got)
 	}
 	var r Risk
 	for category := range weights {

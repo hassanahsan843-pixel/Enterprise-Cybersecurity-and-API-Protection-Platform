@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/netip"
 	"strconv"
+	"strings"
 	"time"
 
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
@@ -153,11 +154,11 @@ func (s *Server) handle(ctx context.Context, x *exchange, msg *extprocv3.Process
 				if x.reason, _ = s.Engine.Reply(ctx, &x.req, *x.reply); x.reason != "ALLOWED" {
 					return s.block(x, begin), nil
 				}
-				s.record(x, code)
+				s.answered(ctx, x, code)
 			}
 			remove = append(remove, "etag") // it describes the original body
 		} else if !x.recorded {
-			s.record(x, code)
+			s.answered(ctx, x, code)
 		}
 		return &extprocv3.ProcessingResponse{Response: &extprocv3.ProcessingResponse_ResponseHeaders{ResponseHeaders: &extprocv3.HeadersResponse{
 			Response: &extprocv3.CommonResponse{HeaderMutation: &extprocv3.HeaderMutation{
@@ -175,7 +176,7 @@ func (s *Server) handle(ctx context.Context, x *exchange, msg *extprocv3.Process
 		if x.reason, body = s.Engine.Reply(ctx, &x.req, *x.reply); x.reason != "ALLOWED" {
 			return s.block(x, begin), nil
 		}
-		s.record(x, x.reply.Status)
+		s.answered(ctx, x, x.reply.Status)
 		out := &extprocv3.CommonResponse{}
 		if body != nil {
 			out.BodyMutation = &extprocv3.BodyMutation{Mutation: &extprocv3.BodyMutation_Body{Body: body}}
@@ -276,7 +277,13 @@ func (s *Server) block(x *exchange, begin time.Time) *extprocv3.ProcessingRespon
 	out := resp.GetImmediateResponse()
 	switch code {
 	case http.StatusUnauthorized:
-		out.Headers.SetHeaders = append(out.Headers.SetHeaders, set("www-authenticate", "Bearer"))
+		challenge := "Bearer"
+		if x.reason == "RISK_CHALLENGE" {
+			// RFC 9470: which login would do, and how recent it must be.
+			challenge = fmt.Sprintf(`Bearer error="insufficient_user_authentication", error_description="A new login is required", acr_values="%s", max_age="%d"`,
+				strings.Join(x.req.StepUp.ACR, " "), max(0, int(x.req.StepUp.MaxAge.Seconds())))
+		}
+		out.Headers.SetHeaders = append(out.Headers.SetHeaders, set("www-authenticate", challenge))
 	case http.StatusTooManyRequests:
 		out.Headers.SetHeaders = append(out.Headers.SetHeaders, set("retry-after", strconv.Itoa(max(1, int(math.Ceil(x.req.RetryAfter.Seconds()))))))
 	}
@@ -293,6 +300,14 @@ func reply(x *exchange, code int) *extprocv3.ProcessingResponse {
 		Body:    fmt.Appendf(nil, `{"title":%q,"status":%d,"request_id":%q}`, http.StatusText(code), code, x.id),
 		Details: blockedDetail,
 	}}}
+}
+
+// answered records a reply that goes to the client.
+func (s *Server) answered(ctx context.Context, x *exchange, code int) {
+	s.record(x, code)
+	if x.reason == "ALLOWED" && code >= 200 && code < 300 {
+		s.Engine.Succeeded(ctx, &x.req) // before the client can take the next step
+	}
 }
 
 func (s *Server) record(x *exchange, code int) {

@@ -63,6 +63,19 @@ The 50 customers show that the rules tolerate these mistakes. They are scripted,
 
 Tests with time under control also cover a detector restarted in the middle of an attack, events that arrive twice or out of order, decay of risk, learning of normal traffic, weekly patterns and baseline poisoning. Finding unusual traffic is shown only there, because it needs an hour of history.
 
+## Risk and business flows
+
+| Test on the running platform | Result |
+|---|---|
+| A customer who tries foreign accounts is blocked on another endpoint | After 1.9 s; others at the same address are not affected |
+| A challenged customer logs in again | Only a login that is both new and strong works, and it opens no foreign account |
+| An analyst lifts a wrong block | After 2.2 s |
+| Ten payments of 10,000 at once through both gateways, with 50,000 allowed | Exactly 5 reach the bank |
+| A sixth new recipient within ten minutes | Refused; known recipients still work |
+| A report before its first step, or after a refused one | Refused |
+
+Tests with time under control cover expiry of the limits and scores that Redis lost. A missing score after a Redis restart is simulated there, not on the running platform.
+
 ## Load
 
 The table was measured for G1. Single later runs at 200 requests per second, p50 / p95 through the gateway:
@@ -74,6 +87,7 @@ The table was measured for G1. Single later runs at 200 requests per second, p50
 | G2c, policy engine and reply inspection | 3.8 / 6.4 ms |
 | G3a, events through Kafka | 3.8 / 6.7 ms |
 | G3b, detection running beside it | 4.9 / 8.8 ms |
+| G3c, risk looked up for each caller | 4.4 / 7.4 ms |
 
 One laptop runs the clients, gateway, database and backend together, so these numbers show overhead, **not capacity**. Each rate ran for 30 seconds, once.
 
@@ -96,5 +110,6 @@ Up to 500 requests per second the gateway adds about 2 ms at the median and 3 ms
 | Attack test | After an upgrade, Envoy used old addresses that now belonged to another bank | Envoy reconnects to the route server within about a second; the rest is a [known limit](architecture.md#known-limits) |
 | Attack test | A reply too large to inspect was refused but recorded as allowed | Recorded as `RESPONSE_TOO_LARGE` or `RESPONSE_INCOMPLETE` |
 | Attack test | The processor rejected events about broken HTTP framing, whose fields are empty | Fixed, and the event recovered from the dead letter topic |
+| Review | A caller who kept retrying after a challenge could have raised the score that caused it | Refusals because of risk are never counted |
 | Attack test | Events that two gateways delivered out of order could hide the last step of an attack | Every time window the late event belongs to is checked |
 | Review | An abandoned upload was recorded as allowed | Recorded as `BODY_INCOMPLETE` |

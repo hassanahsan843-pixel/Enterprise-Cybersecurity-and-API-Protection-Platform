@@ -74,7 +74,7 @@ type Match struct {
 }
 
 type Definition struct {
-	Type  string `json:"type"` // authorization | rate_limit | ip | response
+	Type  string `json:"type"` // authorization | rate_limit | ip | response | risk | flow
 	Mode  string `json:"mode"` // enforce | monitor
 	Match Match  `json:"match"`
 
@@ -97,6 +97,22 @@ type Definition struct {
 	Fields      []string `json:"fields"`
 	Action      string   `json:"action"` // mask | remove
 	UnlessRoles []string `json:"unless_roles"`
+
+	// risk
+	ChallengeAt *int     `json:"challenge_at"`
+	BlockAt     *int     `json:"block_at"`
+	ACRValues   []string `json:"acr_values"` // logins that answer a challenge
+
+	// flow, over window_seconds: exactly one of these
+	Distinct *FlowLimit `json:"distinct"`
+	Total    *FlowLimit `json:"total"`
+	After    *Match     `json:"after"`
+}
+
+// FlowLimit counts a required body property per caller.
+type FlowLimit struct {
+	Body  string  `json:"body"`
+	Limit float64 `json:"limit"`
 }
 
 // Condition limits a grant by an attribute of the caller, from the token.

@@ -1,4 +1,4 @@
-# 0010: Detection reads the event stream and only reports
+# 0010: Detection reads the event stream beside the traffic
 
 **Status:** accepted (G3)
 
@@ -8,7 +8,7 @@ Some attacks are invisible in a single request: trying one account after another
 
 ## Decision
 
-**A separate detector** reads the same Kafka topic as the processor, independently of it. Nothing waits for it, and the gateway does not read its results. Using the risk score in decisions is G3c.
+**A separate detector** reads the same Kafka topic as the processor, independently of it. Nothing waits for it. What a risk score may do is decided in [ADR 0011](0011-risk-and-flow-policies.md).
 
 **Rules are data** in [`rules.json`](../../gateway/internal/detect/rules.json), each with a version, threshold, time window, severity, confidence and cooldown. A tenant can change a threshold, switch a rule off, or suppress it for one cause for at most 30 days. Every such change is audited.
 
@@ -36,7 +36,7 @@ It halves every 15 minutes. Each score stores the rules that caused it.
 
 - One detector does all the work. It handled about 230,000 events per second on one core in a benchmark without the database, against a target of 10,000.
 - Thresholds are starting values, chosen by judgement. G5 measures them with labelled data.
-- Many people behind one address share its risk. G3c must therefore not block an address on risk alone.
+- Many people behind one address share its risk. Decisions therefore never use the risk of an address against a caller who is logged in.
 - An attacker who stays below every threshold, or uses a new address for each attempt, is not found by these rules.
 - A wrong password is seen by the identity provider, not by us. The platform sees only refused tokens and keys. Our own Keycloak locks operators after repeated attempts; customers are up to the provider of each tenant.
 - The detector shares a database account with the processor. Neither can read events, credentials or policies.

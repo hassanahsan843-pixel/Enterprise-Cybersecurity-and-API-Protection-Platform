@@ -3,10 +3,9 @@ package detect
 import (
 	"math"
 	"time"
-)
 
-// halfLife: a score of 80 is 40 after this time without new signals.
-const halfLife = 15 * time.Minute
+	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/risk"
+)
 
 var weights = map[string]float64{
 	"authentication": 0.30, "authorization": 0.25, "traffic": 0.20, "request": 0.15, "reputation": 0.10,
@@ -19,12 +18,7 @@ type Signal struct {
 	At    time.Time `json:"at"`
 }
 
-func (s Signal) now(t time.Time) float64 {
-	if passed := t.Sub(s.At); passed > 0 {
-		return s.Value * math.Pow(0.5, float64(passed)/float64(halfLife))
-	}
-	return s.Value
-}
+func (s Signal) now(t time.Time) float64 { return risk.Decay(s.Value, t.Sub(s.At)) }
 
 // Risk explains itself: each part names the rule it came from.
 type Risk struct {
@@ -52,4 +46,30 @@ func (r *Risk) Score(at time.Time) int {
 		sum += weights[category] * s.now(at)
 	}
 	return int(math.Round(min(100, max(sum, r.Floor.now(at)))))
+}
+
+// since is the time of the latest finding that still counts.
+func (r *Risk) since() time.Time {
+	last := r.Floor.At
+	for _, s := range r.Categories {
+		if s.At.After(last) {
+			last = s.At
+		}
+	}
+	return last
+}
+
+// forget drops what was found up to a moment, because a person decided it was
+// wrong. Later findings count as usual.
+func (r *Risk) forget(until time.Time) (changed bool) {
+	for category, s := range r.Categories {
+		if !s.At.After(until) {
+			delete(r.Categories, category)
+			changed = true
+		}
+	}
+	if r.Floor.Value > 0 && !r.Floor.At.After(until) {
+		r.Floor, changed = Signal{}, true
+	}
+	return changed
 }

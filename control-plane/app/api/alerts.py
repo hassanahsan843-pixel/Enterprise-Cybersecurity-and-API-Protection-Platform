@@ -5,16 +5,17 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import Float, cast, func, select, tuple_, update
+from sqlalchemy import Float, cast, func, insert, select, tuple_, update
 
 from app.db import tenant_tx
-from app.models import AlertUpdate
+from app.models import AlertUpdate, RiskResetIn
 from app.security import Operator, audit, require
-from app.tables import alerts, risk_scores
+from app.tables import alerts, risk_resets, risk_scores
 
 router = APIRouter(tags=["alerts"])
 Reader = Annotated[Operator, Depends(require("alerts:read"))]
-HALF_LIFE_S = 900  # the same as in gateway/internal/detect/risk.go
+Analyst = Annotated[Operator, Depends(require("alerts:write"))]
+HALF_LIFE_S = 900  # the same as in gateway/internal/risk/risk.go
 
 
 @router.get("/alerts")
@@ -52,9 +53,7 @@ async def get_alert(alert_id: UUID, op: Reader):
 
 
 @router.put("/alerts/{alert_id}/status")
-async def set_status(
-    alert_id: UUID, body: AlertUpdate, op: Annotated[Operator, Depends(require("alerts:write"))]
-):
+async def set_status(alert_id: UUID, body: AlertUpdate, op: Analyst):
     """Closed alerts can be reopened. What the detector found cannot be changed."""
     values = {**body.model_dump(), "handled_by": op.subject, "handled_at": datetime.now(UTC)}
     change = update(alerts).where(alerts.c.id == alert_id).values(**values).returning(alerts)
@@ -77,3 +76,14 @@ async def list_risk(op: Reader, limit: Annotated[int, Query(ge=1, le=200)] = 50)
         rows = (await c.execute(q)).mappings().all()
     hidden = {"tenant_id", "score", "current"}
     return [{"score": int(r["current"])} | {k: v for k, v in r.items() if k not in hidden} for r in rows]
+
+
+@router.post("/risk/resets", status_code=201)
+async def reset_risk(body: RiskResetIn, op: Analyst):
+    """The findings so far were wrong, so stop holding them against someone. Works
+    within seconds. New findings count again, and authorization never changes."""
+    async with tenant_tx(op.tenant_id) as c:
+        new = insert(risk_resets).values(tenant_id=op.tenant_id, created_by=op.subject, **body.model_dump())
+        row = (await c.execute(new.returning(risk_resets))).mappings().one()
+        await audit(c, op, "risk.reset", body.entity_kind, body.entity_id, reason=body.reason)
+    return row

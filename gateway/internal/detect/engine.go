@@ -67,6 +67,7 @@ type Settings struct {
 	Threshold  map[[2]string]int         // tenant, rule
 	Suppressed map[Suppression]time.Time // until
 	Deprecated map[[2]string]bool        // tenant, "GET /path"
+	Reset      map[Entity]time.Time      // earlier findings do not count as risk
 }
 
 type Suppression struct {
@@ -156,7 +157,7 @@ func (g *Engine) Observe(e events.Event, live bool) []Finding {
 		if !fired || !live || g.Settings.Off[setting] || e.OccurredAt.Before(g.Settings.Suppressed[Suppression{about, rule.ID}]) {
 			continue
 		}
-		if about.Kind != "endpoint" {
+		if about.Kind != "endpoint" && e.OccurredAt.After(g.Settings.Reset[about]) {
 			s := g.state(about)
 			s.risk.apply(rule, e.OccurredAt)
 			g.RiskChanged[about] = true
@@ -314,6 +315,15 @@ func (g *Engine) countRequest(who Entity, at time.Time) *state {
 		s.interval, s.count = start, 1
 	} // Late events are too few to matter here.
 	return s
+}
+
+// ApplyResets forgets risk that a person has reset.
+func (g *Engine) ApplyResets() {
+	for e, at := range g.Settings.Reset {
+		if s, ok := g.states.Get(e); ok && s.risk.forget(at) {
+			g.RiskChanged[e] = true
+		}
+	}
 }
 
 // Profile and Risk expose state for saving; the setters restore it.
