@@ -728,6 +728,16 @@ Revocations travel in the signed bundle instead of Redis; see [ADR 0006](adr/000
 7. CHALLENGE and risk policy; business-flow policy.
 8. Egress listener; Coraza in monitor mode.
 
+Delivered in three parts:
+
+| Part | Items above | State |
+|---|---|---|
+| G3a | 1 and 2, without enrichment, which comes with the rules that use it | Complete |
+| G3b | 3 to 6 | Next |
+| G3c | 7 and 8 | |
+
+Distributed tracing moves to G7, with the tools to view it. The request ID links response, event and log.
+
 **Gate:** scenarios detected within the target; duplicate messages create one alert; stopping Kafka leaves enforcement unchanged and critical events are recovered; normal traffic with hard negatives stays under an agreed false-alert limit; a victim cannot be locked out by others' failures; risk 0 never allows an unauthorized request.
 
 ### G4: Vulnerability assessment

@@ -123,7 +123,8 @@ services:
     image: aegis-gateway:local
     deploy: { replicas: 2 }
     environment:
-      AEGIS_EVENTS_URL: postgres://aegis_ingest:${AEGIS_INGEST_PASSWORD:?}@postgres/aegis
+      AEGIS_KAFKA_ADDR: kafka:9092
+      AEGIS_KAFKA_PASSWORD: ${AEGIS_KAFKA_GATEWAY_PASSWORD:?}
       AEGIS_REDIS_PASSWORD: ${AEGIS_REDIS_PASSWORD:?}
       AEGIS_KEY_PEPPER: ${AEGIS_KEY_PEPPER:?}
       AEGIS_GATEWAY_TOKEN: ${AEGIS_GATEWAY_TOKEN:?}
@@ -132,14 +133,86 @@ services:
       AEGIS_POLICY_MAX_AGE: ${AEGIS_POLICY_MAX_AGE:-1h}
       # High, because every lab client shares one address.
       AEGIS_FLOOD_RPS: "5000"
-    networks: [core]
+    networks: [core, events]
     volumes: [bundle:/data, sockets:/run/aegis]
+    # Not Kafka: enforcement must start without it.
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     depends_on:
       control-plane: { condition: service_healthy }
       redis: { condition: service_healthy }
+    restart: unless-stopped
+
+  # Carries events from the gateways to the processor. Only those two can reach
+  # it, each with its own password and rights.
+  kafka:
+    image: apache/kafka:4.4.0@sha256:833b867a9585a141da455dc2b57431c65cbccb27f11c91f694444cca9f777e0f
+    hostname: kafka
+    environment:
+      CLUSTER_ID: aegisLabCluster0000001
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      # The controller has no login, so it listens inside the container only.
+      KAFKA_LISTENERS: CLIENT://:9092,CONTROLLER://127.0.0.1:9093
+      KAFKA_ADVERTISED_LISTENERS: CLIENT://kafka:9092
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@127.0.0.1:9093
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CLIENT:SASL_PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: CLIENT
+      KAFKA_SASL_ENABLED_MECHANISMS: PLAIN
+      KAFKA_SASL_MECHANISM_INTER_BROKER_PROTOCOL: PLAIN
+      KAFKA_LISTENER_NAME_CLIENT_PLAIN_SASL_JAAS_CONFIG: >-
+        org.apache.kafka.common.security.plain.PlainLoginModule required
+        username="admin" password="${AEGIS_KAFKA_ADMIN_PASSWORD:?run scripts/dev.py env}"
+        user_admin="${AEGIS_KAFKA_ADMIN_PASSWORD:?}"
+        user_gateway="${AEGIS_KAFKA_GATEWAY_PASSWORD:?}"
+        user_processor="${AEGIS_KAFKA_PROCESSOR_PASSWORD:?}";
+      KAFKA_AUTHORIZER_CLASS_NAME: org.apache.kafka.metadata.authorizer.StandardAuthorizer
+      KAFKA_SUPER_USERS: User:admin;User:ANONYMOUS # ANONYMOUS is the controller above
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_HEAP_OPTS: -Xms384m -Xmx384m
+      KAFKA_OPTS: -Djava.awt.headless=true # the image insists on a value
+    networks: [events]
+    volumes: [kafka:/var/lib/kafka/data]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck: { test: [CMD, bash, -c, "</dev/tcp/kafka/9092"], interval: 3s, timeout: 3s, retries: 40 }
+    restart: unless-stopped
+
+  # Creates topics and rights, then exits. Also runs the dead letter commands.
+  topics:
+    image: aegis-gateway:local
+    command: [topics]
+    environment:
+      AEGIS_KAFKA_ADDR: kafka:9092
+      AEGIS_KAFKA_PASSWORD: ${AEGIS_KAFKA_ADMIN_PASSWORD:?}
+    networks: [events]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck: { disable: true }
+    depends_on: { kafka: { condition: service_healthy }, gateway: { condition: service_started } }
+
+  # Stores events. Apart from the control plane, the only database client.
+  processor:
+    image: aegis-gateway:local
+    command: [processor]
+    environment:
+      AEGIS_KAFKA_ADDR: kafka:9092
+      AEGIS_KAFKA_PASSWORD: ${AEGIS_KAFKA_PROCESSOR_PASSWORD:?}
+      AEGIS_EVENTS_URL: postgres://aegis_ingest:${AEGIS_INGEST_PASSWORD:?}@postgres/aegis
+    networks: [core, events]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck: { test: [CMD, /gateway, healthcheck, processor], interval: 2s, timeout: 2s, retries: 30 }
+    depends_on:
+      topics: { condition: service_completed_successfully }
+      migrate: { condition: service_completed_successfully }
     restart: unless-stopped
 
   # Tells Envoy where backends are. It listens on a socket only, so being on the
@@ -248,6 +321,8 @@ networks:
   core:
   identity:
     internal: true
+  events:
+    internal: true
   lab:
     internal: true # no route to the internet or the host
     ipam: { config: [{ subnet: 10.213.0.0/24 }] } # the only network backends may be in
@@ -255,7 +330,8 @@ networks:
 volumes:
   postgres:
   identity:
-  bundle:
+  kafka:
+  bundle: # policies, and events saved while Kafka is away
   routes:
   sockets: # in memory, and writable by the different users of Envoy and the gateway
     driver_opts: { type: tmpfs, device: tmpfs, o: mode=1777 }

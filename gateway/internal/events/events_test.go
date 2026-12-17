@@ -2,12 +2,15 @@ package events
 
 import (
 	"context"
+	"errors"
 	"os"
+	"path/filepath"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestClean(t *testing.T) {
@@ -24,36 +27,142 @@ func TestClean(t *testing.T) {
 	}
 }
 
-func event(reason string) Event {
+func event(action string) Event {
 	return Event{SchemaVersion: 1, EventID: uuid.New(), OccurredAt: time.Now().UTC(), EventType: "POLICY_BLOCK", Severity: "LOW",
-		Action: "BLOCKED", ReasonCode: reason, HTTPMethod: "GET", Path: "/", StatusCode: 403, RequestID: uuid.NewString(), GatewayID: "test"}
+		Action: action, ReasonCode: "IP_BLOCKED", HTTPMethod: "GET", Path: "/", StatusCode: 403, RequestID: uuid.NewString(), GatewayID: "test"}
 }
 
-// One unacceptable event must not stop the others, or later batches.
-func TestRefusedEventIsIsolated(t *testing.T) {
-	url := os.Getenv("TEST_EVENTS_URL")
-	if url == "" {
-		t.Skip("TEST_EVENTS_URL is not set")
+type broker struct {
+	sync.Mutex
+	down bool
+	got  map[uuid.UUID]int
+}
+
+func (b *broker) set(down bool) { b.Lock(); b.down = down; b.Unlock() }
+
+func (b *broker) Ping(context.Context) error {
+	b.Lock()
+	defer b.Unlock()
+	if b.down {
+		return errors.New("down")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	pool, err := pgxpool.New(ctx, url)
+	return nil
+}
+
+func (b *broker) Send(_ context.Context, list []Event) []Event {
+	b.Lock()
+	defer b.Unlock()
+	if b.down {
+		return list
+	}
+	for _, e := range list {
+		b.got[e.EventID]++
+	}
+	return nil
+}
+
+func (b *broker) missing(want []Event) (n int) {
+	b.Lock()
+	defer b.Unlock()
+	for _, e := range want {
+		if b.got[e.EventID] == 0 {
+			n++
+		}
+	}
+	return n
+}
+
+func eventually(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for range 300 {
+		if ok() {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("timed out: ", what)
+}
+
+func files(dir string) int {
+	found, _ := filepath.Glob(filepath.Join(dir, "*.jsonl"))
+	return len(found)
+}
+
+func TestNothingIsLostInAShortOutage(t *testing.T) {
+	b, dir := &broker{got: map[uuid.UUID]int{}, down: true}, t.TempDir()
+	q := NewQueue(b, dir)
+	var all []Event
+	for i := range 2500 {
+		e := event("BLOCKED")
+		if i%2 == 0 {
+			e = event("ALLOWED")
+		}
+		all = append(all, e)
+		q.Emit(e)
+	}
+	eventually(t, "important events on disk", func() bool { return files(dir) > 0 && len(q.important) == 0 })
+	b.set(false)
+	eventually(t, "delivery", func() bool { return b.missing(all) == 0 && files(dir) == 0 })
+	q.Close(context.Background())
+}
+
+func TestRestartDuringAnOutage(t *testing.T) {
+	b, dir := &broker{got: map[uuid.UUID]int{}, down: true}, t.TempDir()
+	q := NewQueue(b, dir)
+	blocked, ok := event("BLOCKED"), event("ALLOWED")
+	q.Emit(blocked)
+	q.Emit(ok)
+	q.Close(context.Background())
+	b.set(false)
+	// Another gateway finds the file. Half a line from a crash does not matter.
+	f, err := os.OpenFile(newSpool(dir).files()[0], os.O_APPEND|os.O_WRONLY, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pool.Close()
-	before := counter(dropped)
-	stored := counter(written)
-	sink := NewPostgres(pool)
-	for range 40 {
-		sink.Emit(event("IP_BLOCKED"))
+	_, _ = f.WriteString(`{"schema_version":1,"eve`)
+	_ = f.Close()
+	next := NewQueue(b, dir)
+	eventually(t, "recovery", func() bool { return b.missing([]Event{blocked}) == 0 && files(dir) == 0 })
+	next.Close(context.Background())
+	if b.missing([]Event{ok}) != 1 {
+		t.Error("the ordinary event was not expected to survive")
 	}
-	sink.Emit(event("not a reason code"))
-	for range 40 {
-		sink.Emit(event("IP_BLOCKED"))
+}
+
+func TestLimits(t *testing.T) {
+	defer func(n int, size int64) { queueSize, spoolTotal = n, size }(queueSize, spoolTotal)
+	queueSize = 10
+	q := &Queue{important: make(chan Event, queueSize), ordinary: make(chan Event, queueSize)}
+	for range 100 {
+		q.Emit(event("ALLOWED"))
 	}
-	sink.Close(ctx)
-	if d, w := counter(dropped)-before, counter(written)-stored; d != 1 || w != 80 {
-		t.Errorf("dropped %v and stored %v, want 1 and 80", d, w)
+	q.Emit(event("BLOCKED"))
+	if len(q.ordinary) != 10 || len(q.important) != 1 {
+		t.Error("ordinary events displaced an important one")
+	}
+	spoolTotal = 2000
+	s := newSpool(t.TempDir())
+	if err := s.append([]Event{event("BLOCKED")}); err != nil {
+		t.Fatal(err)
+	}
+	if s.append(slices.Repeat([]Event{event("BLOCKED")}, 10)) == nil {
+		t.Error("the disk limit was ignored")
+	}
+}
+
+func TestFilesInUseAreLeftAlone(t *testing.T) {
+	dir := t.TempDir()
+	writer, other := newSpool(dir), newSpool(dir)
+	if err := writer.append([]Event{event("BLOCKED")}); err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	count := func(list []Event) []Event { n += len(list); return nil }
+	if !other.recover(count) || n != 0 || files(dir) != 1 {
+		t.Error("took a file that another gateway is writing")
+	}
+	writer.close()
+	if !other.recover(count) || n != 1 || files(dir) != 0 {
+		t.Error("did not take a file that was left behind")
 	}
 }
