@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 from app.config import settings
 
 _app = create_async_engine(settings.app_url, pool_size=10, max_overflow=5, pool_pre_ping=True)
-_platform = create_async_engine(settings.platform_url, pool_size=5, max_overflow=0, pool_pre_ping=True)
+_platform = create_async_engine(settings.platform_url, pool_size=10, max_overflow=5, pool_pre_ping=True)
 
 
 @asynccontextmanager

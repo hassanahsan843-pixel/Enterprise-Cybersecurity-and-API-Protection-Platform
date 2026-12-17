@@ -52,6 +52,46 @@ services:
     networks: [core]
     depends_on: { postgres: { condition: service_healthy } }
 
+  # Separate from the platform's database, so neither can read the other.
+  identity-db:
+    image: postgres:18.7-alpine@sha256:5a7b763f3942d5a6fb42d1d966db8b86de69dfb6ebe7a95670231bc110622a9d
+    environment: { POSTGRES_DB: keycloak, POSTGRES_USER: keycloak, POSTGRES_PASSWORD: "${KEYCLOAK_DB_PASSWORD:?run scripts/dev.py env}" }
+    networks: [identity]
+    volumes: [identity:/var/lib/postgresql]
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, keycloak, -d, keycloak]
+      interval: 2s
+      retries: 30
+    restart: unless-stopped
+
+  keycloak:
+    build: ./identity/keycloak
+    image: aegis-keycloak:local
+    environment:
+      KC_DB_URL: jdbc:postgresql://identity-db/keycloak
+      KC_DB_USERNAME: keycloak
+      KC_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:?}
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?}
+      KC_HTTP_ENABLED: "true" # TLS comes in G7
+      KC_HOSTNAME: http://127.0.0.1:18081
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+      # Filled into the realm file at the first start.
+      AEGIS_PUBLIC_URL: http://127.0.0.1:18000
+      AEGIS_OIDC_CLIENT_SECRET: ${AEGIS_OIDC_CLIENT_SECRET:?}
+      AEGIS_LAB_PASSWORD: ${AEGIS_LAB_PASSWORD:?}
+      AEGIS_LAB_OTP_SECRET: ${AEGIS_LAB_OTP_SECRET:?}
+    networks: [identity, core]
+    ports: ["127.0.0.1:18081:8080"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: [CMD-SHELL, "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.0\r\n\r\n' >&3 && grep -q '200 OK' <&3"]
+      interval: 3s
+      retries: 60
+    depends_on: { identity-db: { condition: service_healthy } }
+    restart: unless-stopped
+
   control-plane:
     build: { context: ., dockerfile: control-plane/Dockerfile, target: runtime }
     image: aegis-control-plane:local
@@ -61,8 +101,12 @@ services:
       AEGIS_KEY_PEPPER: ${AEGIS_KEY_PEPPER:?}
       AEGIS_GATEWAY_TOKEN: ${AEGIS_GATEWAY_TOKEN:?}
       AEGIS_BUNDLE_SIGNING_KEY: ${AEGIS_BUNDLE_SIGNING_KEY:?run scripts/dev.py env}
-      AEGIS_OPERATOR_ISSUER: http://issuer:8000/platform
-      AEGIS_OPERATOR_JWKS_URL: http://issuer:8000/platform/jwks
+      AEGIS_SESSION_KEY: ${AEGIS_SESSION_KEY:?run scripts/dev.py env}
+      AEGIS_PUBLIC_URL: http://127.0.0.1:18000
+      AEGIS_OIDC_ISSUER: http://127.0.0.1:18081/realms/aegis
+      AEGIS_OIDC_INTERNAL: http://keycloak:8080/realms/aegis
+      AEGIS_OIDC_CLIENT_SECRET: ${AEGIS_OIDC_CLIENT_SECRET:?}
+      AEGIS_BOOTSTRAP_ADMIN: platform-admin@aegis.test
       AEGIS_UPSTREAMS: bank-a-customer,bank-a-admin,bank-b-customer,bank-b-admin
     networks: [core]
     ports: ["127.0.0.1:18000:8000"]
@@ -71,7 +115,7 @@ services:
     security_opt: ["no-new-privileges:true"]
     depends_on:
       migrate: { condition: service_completed_successfully }
-      issuer: { condition: service_healthy }
+      keycloak: { condition: service_healthy }
     restart: unless-stopped
 
   gateway:
@@ -135,6 +179,11 @@ services:
     profiles: [run]
     restart: "no"
     networks: [edge, core, lab]
+    environment:
+      KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?}
+      AEGIS_OIDC_CLIENT_SECRET: ${AEGIS_OIDC_CLIENT_SECRET:?}
+      AEGIS_LAB_PASSWORD: ${AEGIS_LAB_PASSWORD:?}
+      AEGIS_LAB_OTP_SECRET: ${AEGIS_LAB_OTP_SECRET:?}
     entrypoint: [python, -m, lab.attack_simulator]
     healthcheck: { disable: true }
 
@@ -159,8 +208,11 @@ services:
       AEGIS_KEY_PEPPER: test-pepper-test-pepper-test-pepper-0
       AEGIS_GATEWAY_TOKEN: test-token-test-token-test-token-0000
       AEGIS_BUNDLE_SIGNING_KEY: "0000000000000000000000000000000000000000000000000000000000000001"
-      AEGIS_OPERATOR_ISSUER: http://issuer.test/platform
-      AEGIS_OPERATOR_JWKS_URL: http://issuer.test/platform/jwks
+      AEGIS_SESSION_KEY: test-session-test-session-test-session
+      AEGIS_PUBLIC_URL: http://127.0.0.1:18000
+      AEGIS_OIDC_ISSUER: http://idp.test/realms/aegis
+      AEGIS_OIDC_INTERNAL: http://idp.test/realms/aegis
+      AEGIS_OIDC_CLIENT_SECRET: test-client-test-client-test-client-0
       AEGIS_UPSTREAMS: backend
     networks: [core]
     depends_on: { postgres: { condition: service_healthy } }
@@ -175,9 +227,12 @@ services:
 networks:
   edge:
   core:
+  identity:
+    internal: true
   lab:
     internal: true # no route to the internet or the host
 
 volumes:
   postgres:
+  identity:
   bundle:

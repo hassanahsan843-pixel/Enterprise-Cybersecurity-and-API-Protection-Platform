@@ -1,16 +1,20 @@
 import os
 import subprocess
-import time
-from uuid import uuid4
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from secrets import token_urlsafe
+from uuid import UUID, uuid4
 
 import httpx
 import jwt
 import pytest
-from app import security
+from app import db, oidc, security
 from app.config import settings
 from app.main import app
+from app.tables import members, sessions
 from cryptography.hazmat.primitives.asymmetric import ec
-from sqlalchemy import NullPool
+from sqlalchemy import NullPool, insert, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import create_async_engine
 
 # P-256 is the curve ES256 requires.
@@ -42,25 +46,37 @@ def schema():
 @pytest.fixture(scope="session", autouse=True)
 def signing_key():
     public = jwt.algorithms.ECAlgorithm.to_jwk(KEY.public_key(), as_dict=True)
-    security.keys._keys = {"1": jwt.PyJWK({**public, "kid": "1", "alg": "ES256"})}
-    security.keys._fetched = float("inf")
+    oidc.keys._keys = {"1": jwt.PyJWK({**public, "kid": "1", "alg": "ES256"})}
+    oidc.keys._fetched = float("inf")
 
 
-def token(roles, tenant=None, *, key=KEY, header=None, **claims) -> str:
-    payload = {
-        "iss": settings.issuer, "aud": settings.audience, "sub": "operator", "exp": time.time() + 300,
-        "roles": roles, **({"tenant_id": str(tenant)} if tenant else {}), **claims,
+def client(**options) -> httpx.AsyncClient:
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url=settings.public_url, **options)
+
+
+async def log_in(role: str, tenant=None, name="operator", **session) -> tuple[str, str]:
+    """Create a member and a session as the login does. Return both cookie and CSRF token."""
+    subject, cookie, csrf = f"{name}-{tenant or uuid4().hex}", token_urlsafe(32), token_urlsafe(32)
+    values = {
+        "tenant_id": UUID(str(tenant)) if tenant else None, "email": f"{role}.{subject}@aegis.test",
+        "subject": f"{role}.{subject}", "role": role, "created_by": "test",
     }  # fmt: skip
-    return jwt.encode(payload, key, "ES256", headers={"kid": "1", "typ": "at+jwt", **(header or {})})
+    async with db.platform_tx() as c:
+        await c.execute(pg_insert(members).values(**values).on_conflict_do_nothing())
+        member = select(members.c.id).where(members.c.subject == values["subject"])
+        await c.execute(insert(sessions).values(**{
+            "id_hash": security.session_hash(cookie), "member_id": (await c.execute(member)).scalar_one(),
+            "idp_session": token_urlsafe(16), "csrf": csrf, "refresh_token": oidc.seal("refresh"),
+            "auth_time": datetime.now(UTC), **session,
+        }))  # fmt: skip
+    return cookie, csrf
 
 
-def client(bearer: str | None = None) -> httpx.AsyncClient:
-    headers = {"Authorization": f"Bearer {bearer}"} if bearer else {}
-    return httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test", headers=headers)
-
-
-def as_role(role: str, tenant=None, **claims) -> httpx.AsyncClient:
-    return client(token([role], tenant, **claims))
+@asynccontextmanager
+async def as_role(role: str, tenant=None, name="operator", **session):
+    cookie, csrf = await log_in(role, tenant, name, **session)
+    async with client(cookies={security.COOKIE: cookie}, headers={"X-CSRF-Token": csrf}) as c:
+        yield c
 
 
 async def new_tenant() -> str:
@@ -87,7 +103,7 @@ async def admin(tenant):
 @pytest.fixture
 async def reviewer(tenant):
     """A second administrator of the same tenant."""
-    async with as_role("security_admin", tenant, sub="reviewer") as c:
+    async with as_role("security_admin", tenant, name="reviewer") as c:
         yield c
 
 

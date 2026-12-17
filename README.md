@@ -8,7 +8,7 @@ An inline security platform for APIs. It sits between clients and backend servic
 |---|---|---|
 | G0 | Foundation and risk experiments | Complete |
 | G1 | Core gateway | Complete |
-| G2 | Identity, tenancy and policies | Policy approval, signed bundles and revocation complete; login next |
+| G2 | Identity, tenancy and policies | Policy approval, signed bundles and revocation complete; login complete; deeper authorization next |
 | G3 | Threat detection | |
 | G4 | Vulnerability assessment | |
 | G5 | Machine learning | |
@@ -33,6 +33,13 @@ uv run --no-project scripts/dev.py attack
 |---|---|
 | `http://127.0.0.1:18080` | Gateway (hosts `bank-a.lab.test`, `bank-b.lab.test`) |
 | `http://127.0.0.1:18000/docs` | Control plane API |
+| `http://127.0.0.1:18000/api/v1/auth/login` | Operator login, for example as `bank-a-admin` |
+
+The password of every lab operator is `AEGIS_LAB_PASSWORD` in `.env`. This prints the current one-time code, which works once:
+
+```powershell
+uv run --no-project scripts/dev.py code
+```
 
 ```powershell
 uv run --no-project scripts/dev.py down

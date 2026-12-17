@@ -31,6 +31,12 @@ Scenarios are in [scenarios.yaml](../lab/attack_simulator/scenarios.yaml). Furth
 - Policy approval is tested against the database directly, without the application.
 - Audit entries are altered and deleted with the database owner's account, and verification finds it.
 
+## Login
+
+The simulator logs in through the real Keycloak pages. These attempts are refused: a wrong code, no second factor, a code used twice or in another browser, an account without an invitation, a changed redirect address, a login without PKCE, and a password sent directly to the token endpoint.
+
+A logout at Keycloak ended our session within 0.6 seconds. Session expiry, CSRF and a Keycloak outage are tested with a stand-in for Keycloak.
+
 ## Revocation
 
 Both gateways refused a revoked token, then all tokens of a user, within 1.8 seconds. The limit in the test is 6 seconds.

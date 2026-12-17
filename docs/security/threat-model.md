@@ -25,9 +25,9 @@ Anonymous internet client; authenticated customer; malicious or careless tenant 
 | T07 | Disclosure | Tenant context leaks through pooled connections | Transaction-local setting, forced RLS | Proven |
 | T08 | Disclosure | RLS bypass through partitions or views | No partition grants, invoker views | Proven |
 | T09 | Spoofing | Stolen or revoked token reused | Short lifetime, revocation list in the signed bundle | Proven |
-| T10 | Elevation | BOLA across customers | Three object modes, plus backend checks | Claim binding proven; ownership lookup and policy engine planned (G2b) |
+| T10 | Elevation | BOLA across customers | Three object modes, plus backend checks | Claim binding proven; ownership lookup and policy engine planned (G2c) |
 | T11 | Tampering | Forged or replayed old policy bundle | Signature, increasing number, signed freshness | Proven |
-| T12 | Elevation | Administrator approves their own policy | Two-person rule in the database | Proven for separate accounts; separate people need G2b login |
+| T12 | Elevation | Administrator approves their own policy | Two-person rule in the database | Proven, including login with a second factor; that two accounts are two people is checked by the platform administrator |
 | T13 | Repudiation | Audit history altered | Append-only, hash chain, external copy | Chain proven; external copy planned (G6) |
 | T14 | Disclosure | SSRF through upstreams, OpenAPI `$ref`, scanner, webhooks | Address checks after DNS, allowlists | Proven for upstreams and `$ref`; request schemas refuse unlisted webhook targets; egress control G3, scanner G4 |
 | T15 | Tampering | Stored XSS or spreadsheet formulas in event data | Escaping, CSP, safe exports | Planned (G6) |

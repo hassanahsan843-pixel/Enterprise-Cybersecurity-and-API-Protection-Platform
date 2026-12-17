@@ -10,10 +10,11 @@ from app.security import Operator, audit, require
 from app.tables import events, gateway_nodes, tenant_hosts, tenant_issuers, tenants
 
 router = APIRouter(tags=["platform"])
+Writer = Annotated[Operator, Depends(require("tenants:write", recent=True))]
 
 
 @router.post("/tenants", status_code=201)
-async def create_tenant(body: TenantIn, op: Annotated[Operator, Depends(require("tenants:write"))]):
+async def create_tenant(body: TenantIn, op: Writer):
     async with platform_tx() as c:
         tenant = (
             (await c.execute(insert(tenants).values(slug=body.slug, name=body.name).returning(tenants)))
@@ -38,7 +39,7 @@ async def list_tenants(op: Annotated[Operator, Depends(require("tenants:read"))]
 async def set_tenant_state(
     tenant_id: UUID,
     state: Literal["suspend", "resume"],
-    op: Annotated[Operator, Depends(require("tenants:write"))],
+    op: Writer,
 ):
     status = "suspended" if state == "suspend" else "active"
     async with platform_tx() as c:

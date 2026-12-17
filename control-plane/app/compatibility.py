@@ -11,7 +11,8 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import distinct_on
 
-from app.tables import apis, policies, specifications, versions
+from app.in_force import IN_FORCE
+from app.tables import apis, specifications
 
 METHODS = ("get", "head", "post", "put", "patch", "delete", "options")
 
@@ -73,12 +74,7 @@ async def check(c, activating=None) -> None:
             shapes[shape] = path
             everything[method, path] = body
 
-    active = (
-        select(policies.c.id, policies.c.name, versions.c.definition)
-        .join(versions, versions.c.id == policies.c.active_version)
-        .where(versions.c.enabled)
-    )
-    for policy in (await c.execute(active)).mappings().all():
+    for policy in (await c.execute(IN_FORCE)).mappings().all():
         definition = policy["definition"]
         matched = [(m, p, b) for (m, p), b in everything.items() if covers(definition["match"], m, p)]
         if not matched and policy["id"] == activating:

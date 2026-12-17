@@ -55,13 +55,21 @@ def approve(who, policy_id: str, version: dict) -> None:
 def tenant(slug: str) -> None:
     issuer = {"issuer": f"{ISSUER}/{slug}", "audience": "bank-api", "jwks_url": f"{ISSUER}/{slug}/jwks"}
     body = {"slug": slug, "name": f"Fictional {slug}", "hosts": [f"{slug}.lab.test"], "issuers": [issuer]}
-    reply = operator("super_admin").post("/tenants", json=body)
-    if reply.status_code == 409:
+    platform = operator("platform-admin")
+    reply = platform.post("/tenants", json=body)
+    new = reply.status_code != 409
+    if new:
+        reply.raise_for_status()
+    for who in ("admin", "reviewer", "analyst"):
+        role = "security_analyst" if who == "analyst" else "security_admin"
+        member = {"email": f"{slug}-{who}@aegis.test", "role": role, "tenant_id": tenants()[slug]}
+        made = platform.post("/platform/members", json=member)
+        if made.status_code != 409:  # already appointed
+            made.raise_for_status()
+    if not new:
         print(f"{slug}: already registered")
         return
-    reply.raise_for_status()
-    admin = operator("security_admin", reply.json()["id"])
-    second = operator("security_admin", reply.json()["id"], name="reviewer")  # changes need two people
+    admin, second = operator(f"{slug}-admin"), operator(f"{slug}-reviewer")  # changes need two people
     for part in ("customer", "admin"):
         body = {
             "name": f"{part}-api",
