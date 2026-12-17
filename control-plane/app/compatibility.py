@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import distinct_on
 
 from app.in_force import IN_FORCE
-from app.tables import apis, specifications
+from app.tables import apis, specifications, upstreams
 
 # A property that can be missing would let a request avoid the limit.
 COUNTABLE = {"distinct": ("string", "integer", "number"), "total": ("integer", "number")}
@@ -89,6 +89,12 @@ async def check(c, activating=None) -> None:
 
     for policy in (await c.execute(IN_FORCE)).mappings().all():
         definition = policy["definition"]
+        if definition["type"] == "egress":
+            if policy["id"] == activating:
+                known = set((await c.execute(select(upstreams.c.name))).scalars())
+                if missing := set(definition["upstreams"]) - known:
+                    raise HTTPException(422, f"Not a backend of this tenant: {', '.join(sorted(missing))}")
+            continue
         matched = [(m, p, b) for (m, p), b in everything.items() if covers(definition["match"], m, p)]
         if not matched and policy["id"] == activating:
             raise HTTPException(422, "The policy matches no endpoint of any imported API")

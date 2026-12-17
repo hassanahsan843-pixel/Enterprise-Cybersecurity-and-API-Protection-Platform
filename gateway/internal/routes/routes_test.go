@@ -58,6 +58,12 @@ func TestOnlyCheckedAddressesReachEnvoy(t *testing.T) {
 	}
 	want := map[string]string{"good": "10.9.0.10", "moves": "10.9.0.11"}
 	first := check(want)
+	if got := s.Backends(netip.MustParseAddr("10.9.0.10")); len(got) != 1 || got[0] != "good" {
+		t.Error("the backend at 10.9.0.10 is called ", got)
+	}
+	if got := s.Backends(netip.MustParseAddr("172.20.0.5")); got != nil {
+		t.Error("a refused address counts as a backend: ", got)
+	}
 	if check(want) != first {
 		t.Error("an unchanged configuration was published again")
 	}

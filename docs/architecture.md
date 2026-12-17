@@ -13,6 +13,7 @@ flowchart LR
   kafka --> proc[Processor] --> pg[(PostgreSQL)]
   kafka --> det[Detector] -->|alerts, risk| pg
   det -->|risk scores| redis
+  bank -->|"outbound, only to listed names"| envoy --> outside([Partners])
   gw -->|polls every 2 s| cp[Control plane, FastAPI]
   cp <--> pg
   admin([Administrator]) --> cp
@@ -22,7 +23,7 @@ flowchart LR
 |---|---|---|
 | Envoy | Parses HTTP, refuses ambiguous requests, holds each request until the verdict | Choose a backend by itself |
 | Gateway | Decides. Keeps policies in memory, so a decision needs only Redis | Trust a client header for tenant, address or backend |
-| Route server | Resolves backend names and gives Envoy only permitted addresses | Listen on the network |
+| Route server | Resolves names and gives Envoy only permitted addresses, inbound and outbound | Listen on the network |
 | Control plane | Tenants, APIs, specifications, policies, keys, events | Take part in live traffic |
 | Processor | Checks events and stores them | Decide about a request |
 | Detector | Finds attacks that span several requests, and scores risk | Give anyone access |
@@ -53,6 +54,14 @@ The gateway sets `x-aegis-upstream`, and Envoy routes by that header alone. With
 
 With each approved request the gateway sends `x-aegis-assertion`, a signed statement valid for 30 seconds and bound to that backend, method and path. The secured bank refuses requests without it, so a valid customer token alone does not get past the gateway.
 
+## Outbound connections
+
+Backends have no route to the outside except Envoy as their HTTP proxy. An `egress` policy lists the names and ports each one may use. The address is checked after the lookup, and Envoy connects to exactly that address. Internal addresses are refused even if a policy lists their name ([ADR 0012](adr/0012-outbound-control-and-firewall.md)).
+
+## Firewall
+
+Where a `waf` policy applies, the OWASP Core Rule Set examines allowed requests afterwards. It only records matches.
+
 ## Operators
 
 Operators log in through Keycloak with a password and a one-time code. Our own database decides their role and tenant ([ADR 0007](adr/0007-operator-login.md)). Keycloak has its own database on its own network.
@@ -81,6 +90,7 @@ The detector reads every event and applies [rules](../gateway/internal/detect/ru
 | Far above the rate limit, or far more traffic than usual | The user or API key |
 | Many kinds of invalid requests | The user or API key |
 | Keeps running into a business-flow limit | The user or API key |
+| Tries to reach servers it may not talk to | The backend |
 | API key refused repeatedly in a network that is new to it | The API key |
 | Many invalid credentials | The address |
 | Search for undocumented endpoints | The address |
@@ -99,6 +109,7 @@ What a score does is decided by `risk` policies. The lab only records what they 
 | `events` | Gateway, Kafka, processor, detector | None |
 | `identity` | Keycloak and its database | None |
 | `lab` | Envoy, route server, backends, token issuer; no internet route | No |
+| `outside` | Envoy, route server, a partner and an attacker's server: the lab's internet | No |
 
 ## When something stops
 
@@ -111,7 +122,7 @@ What a score does is decided by `risk` policies. The lab only records what they 
 | Kafka | Enforcement continues. Events about blocked requests go to disk, the others wait in memory ([ADR 0009](adr/0009-event-pipeline.md)) |
 | Gateway | Every request fails, public ones included |
 | Control plane, for over an hour | Critical routes return 503, because policies can no longer be confirmed. Others continue |
-| Route server | Known backends keep working. New ones, and changed addresses, wait |
+| Route server | Known backends keep working. New ones, and changed addresses, wait. Backends cannot connect out |
 | Backend | Its own routes fail. Requests that need an ownership answer are refused with 503 |
 | Keycloak | Nobody can log in. Running sessions stop after 15 minutes. Gateways are not affected |
 | Token issuer | Known signing keys keep working |
@@ -132,6 +143,7 @@ The control plane checks a policy against the imported specifications before act
 - When a server's address is reused, requests can reach the wrong backend for a few seconds. Backends that check the assertion refuse them. TLS with verified names closes this in G7.
 - A dry run covers at most the latest 5,000 requests, and cannot repeat decisions that depend on a token or body.
 - Only OpenAPI 3.0 and JSON bodies up to 64 KB. Schemas using `allOf`, `anyOf` or `oneOf` keep undeclared fields unless they say `additionalProperties: false`.
+- Outbound HTTPS is controlled by name and port only. Backends on one network can reach each other.
 - Risk thresholds are not calibrated until G5. Use monitor mode before enforcing them.
 - Flow limits start again from zero when Redis restarts, and count per caller, not per person.
 - Detection misses attackers who stay below every threshold or change address for each attempt.

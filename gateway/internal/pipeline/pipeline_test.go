@@ -35,6 +35,13 @@ func TestParse(t *testing.T) {
 			t.Error(err)
 		}
 	}
+	watched := event()
+	watched.PrincipalKind, watched.PrincipalID, watched.Rules = events.Ptr("backend"), events.Ptr("bank"), []string{"942100"}
+	if data, _ := json.Marshal(watched); true {
+		if _, err := Parse(data); err != nil {
+			t.Error(err)
+		}
+	}
 	change := func(old, new string) string {
 		if !strings.Contains(string(good), old) {
 			t.Fatal("nothing to replace: ", old)
@@ -46,7 +53,8 @@ func TestParse(t *testing.T) {
 		"unknown field": change("{", `{"password":"x",`), "newer version": change(`"schema_version":1`, `"schema_version":2`),
 		"unknown action": change("BLOCKED", "DELETED"), "bad reason": change("IP_BLOCKED", "x'; --"),
 		"bad tenant": change(`"tenant_id":null`, `"tenant_id":"1"`), "long path": change(`"path":"/"`, `"path":"`+strings.Repeat("a", 2000)+`"`),
-		"too large": change("{", "{"+strings.Repeat(" ", maxMessage)), "negative time": change(`"latency_us":0`, `"latency_us":-1`),
+		"too large": change("{", "{"+strings.Repeat(" ", maxMessage)), "rule with content": change(`"latency_us":0`, `"latency_us":0,"rules":["x'; --"]`), "unknown kind": change(`"principal_kind":null`, `"principal_kind":"robot"`),
+		"negative time": change(`"latency_us":0`, `"latency_us":-1`),
 	} {
 		_, err := Parse([]byte(bad))
 		if err == nil {

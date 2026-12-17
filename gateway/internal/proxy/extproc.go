@@ -26,6 +26,7 @@ import (
 
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/engine"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/events"
+	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/firewall"
 )
 
 const (
@@ -53,6 +54,7 @@ type Server struct {
 	Sink      events.Sink
 	GatewayID string
 	Signer    *Signer
+	Firewall  *firewall.Firewall
 }
 
 // exchange is the state of one HTTP request on one gRPC stream.
@@ -65,6 +67,7 @@ type exchange struct {
 	waiting  bool   // the body is still to come
 	recorded bool
 	reply    *engine.Reply // held back until its body is read
+	body     []byte        // for the firewall
 }
 
 func (s *Server) Process(stream extprocv3.ExternalProcessor_ProcessServer) error {
@@ -117,7 +120,7 @@ func (s *Server) handle(ctx context.Context, x *exchange, msg *extprocv3.Process
 			x.reason = "BODY_UNEXPECTED"
 			return s.block(x, begin), nil
 		}
-		x.waiting = false
+		x.waiting, x.body = false, m.RequestBody.GetBody()
 		if x.reason = s.Engine.Body(ctx, &x.req, m.RequestBody.GetBody()); x.reason != "ALLOWED" {
 			return s.block(x, begin), nil
 		}
@@ -348,6 +351,16 @@ func (s *Server) record(x *exchange, code int) {
 	emit(action, x.reason, r.PolicyID, v)
 	for _, m := range r.Monitored {
 		emit("MONITORED", m.Reason, m.PolicyID, engine.VerdictFor(m.Reason))
+	}
+	if action == "ALLOWED" && len(r.Route.Firewall) > 0 {
+		s.Firewall.Watch(firewall.Request{Method: r.Method, URI: r.RawPath, Host: r.Host, IP: r.IP.String(), Header: r.Header, Body: x.body}, func(rules []string) {
+			for _, policyID := range r.Route.Firewall {
+				e := base
+				e.EventID, e.Action, e.ReasonCode, e.PolicyID = newID(), "MONITORED", "WAF_MATCH", events.Ptr(policyID)
+				e.EventType, e.Severity, e.Rules = "POLICY_BLOCK", "MEDIUM", rules
+				s.Sink.Emit(e)
+			}
+		})
 	}
 	decisions.WithLabelValues(action, x.reason).Inc()
 	decideTime.Observe(x.spent.Seconds())

@@ -74,7 +74,7 @@ type Match struct {
 }
 
 type Definition struct {
-	Type  string `json:"type"` // authorization | rate_limit | ip | response | risk | flow
+	Type  string `json:"type"` // authorization | rate_limit | ip | response | risk | flow | egress | waf
 	Mode  string `json:"mode"` // enforce | monitor
 	Match Match  `json:"match"`
 
@@ -107,6 +107,16 @@ type Definition struct {
 	Distinct *FlowLimit `json:"distinct"`
 	Total    *FlowLimit `json:"total"`
 	After    *Match     `json:"after"`
+
+	// egress, which applies to backends instead of routes
+	Upstreams    []string      `json:"upstreams"`
+	Destinations []Destination `json:"destinations"`
+}
+
+// Destination is an outside server that backends may connect to.
+type Destination struct {
+	Host  string   `json:"host"`
+	Ports []uint16 `json:"ports"`
 }
 
 // FlowLimit counts a required body property per caller.

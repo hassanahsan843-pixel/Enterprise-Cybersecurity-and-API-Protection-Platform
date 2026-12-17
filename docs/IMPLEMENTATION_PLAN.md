@@ -735,7 +735,7 @@ Delivered in four parts:
 | G3a | 1 and 2, without enrichment, which comes with the rules that use it | Complete |
 | G3b | 3 to 6, without the copy of risk scores for the gateway, which comes with the policy that uses it | Complete |
 | G3c | 7 | Complete |
-| G3d | 8 | Next |
+| G3d | 8 | Complete |
 
 Distributed tracing moves to G7, with the tools to view it. The request ID links response, event and log.
 
