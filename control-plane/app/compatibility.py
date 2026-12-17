@@ -14,6 +14,8 @@ from sqlalchemy.dialects.postgresql import distinct_on
 from app.in_force import IN_FORCE
 from app.tables import apis, specifications
 
+# A property that can be missing would let a request avoid the limit.
+COUNTABLE = {"distinct": ("string", "integer", "number"), "total": ("integer", "number")}
 METHODS = ("get", "head", "post", "put", "patch", "delete", "options")
 
 
@@ -28,8 +30,19 @@ def _resolve(doc: dict, value: dict) -> dict:
     raise HTTPException(422, "A reference in the document is circular")
 
 
-def routes(doc: dict) -> dict[tuple[str, str], bool]:
-    """Map each (method, path) to whether it takes a body."""
+def _required(doc: dict, body: dict) -> dict[str, str]:
+    """Properties that every request must have, and their types."""
+    schema = _resolve(doc, body["content"]["application/json"]["schema"])
+    found = {}
+    for name in schema.get("required", []) if body.get("required") else []:
+        value = _resolve(doc, schema.get("properties", {}).get(name, {}))
+        if not value.get("nullable"):
+            found[name] = value.get("type", "")
+    return found
+
+
+def routes(doc: dict) -> dict[tuple[str, str], dict[str, str] | None]:
+    """Map each (method, path) to its required body properties; None without a body."""
     found = {}
     for path, item in doc["paths"].items():
         for segment in path.split("/"):
@@ -45,7 +58,7 @@ def routes(doc: dict) -> dict[tuple[str, str], bool]:
                     raise HTTPException(
                         422, f"{method.upper()} {path}: only application/json bodies with a schema"
                     )
-            found[method.upper(), path] = body is not None
+            found[method.upper(), path] = None if body is None else _required(doc, _resolve(doc, body))
     return found
 
 
@@ -64,7 +77,7 @@ async def check(c, activating=None) -> None:
         .join(apis, apis.c.id == specifications.c.api_id)
         .order_by(specifications.c.api_id, specifications.c.version.desc())
     )
-    everything: dict[tuple[str, str], bool] = {}
+    everything: dict[tuple[str, str], dict[str, str] | None] = {}
     shapes: dict[tuple[str, str], str] = {}
     for row in (await c.execute(latest)).mappings().all():
         for (method, path), body in routes(row["document"]).items():
@@ -79,7 +92,20 @@ async def check(c, activating=None) -> None:
         matched = [(m, p, b) for (m, p), b in everything.items() if covers(definition["match"], m, p)]
         if not matched and policy["id"] == activating:
             raise HTTPException(422, "The policy matches no endpoint of any imported API")
+        first_step = definition.get("after")
+        if first_step and not any(covers(first_step, m, p) for m, p in everything):
+            raise HTTPException(
+                422, f"Policy '{policy['name']}': the step that must come first matches no endpoint"
+            )
         for method, path, body in matched:
+            for kind, types in COUNTABLE.items():
+                counted = definition.get(kind)
+                if counted and (body or {}).get(counted["body"]) not in types:
+                    raise HTTPException(
+                        422,
+                        f"Policy '{policy['name']}': {method} {path}: '{counted['body']}' must be a "
+                        f"required body property of type {' or '.join(types)}",
+                    )
             for bind in definition.get("bind", []):
                 if bind["param"] and f"{{{bind['param']}}}" not in path.split("/"):
                     raise HTTPException(
@@ -91,5 +117,5 @@ async def check(c, activating=None) -> None:
                         422,
                         f"Policy '{policy['name']}': {method} {path}: only GET can be checked by its reply",
                     )
-                if bind["body"] and not body:
+                if bind["body"] and body is None:
                     raise HTTPException(422, f"Policy '{policy['name']}': {method} {path} has no body")

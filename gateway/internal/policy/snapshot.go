@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/open-policy-agent/opa/v1/ast"
 
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/authz"
+	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/flow"
 )
 
 const (
@@ -52,6 +54,10 @@ type Route struct {
 	Limits []Limit
 	IPs    []IPRule
 	Masks  []Mask
+	Risks  []RiskRule
+	Flows  []Flow
+	// Steps are flow policies that wait for this route to succeed.
+	Steps []Step
 	// Authz is the grants in the form the authorization policy reads.
 	Authz ast.Value
 	// ChecksReply is set when a grant depends on the backend's reply.
@@ -81,6 +87,29 @@ type Limit struct {
 	Requests int
 	Window   time.Duration
 	ByIP     bool
+}
+
+// RiskRule acts on the risk score of the caller. Zero means never.
+type RiskRule struct {
+	PolicyID             string
+	Monitor              bool
+	ChallengeAt, BlockAt int
+	ACR                  []string
+}
+
+// Flow limits what a caller does over time.
+type Flow struct {
+	PolicyID string
+	Monitor  bool
+	Kind     flow.Kind
+	Body     string // property that is counted
+	Limit    float64
+	Window   time.Duration
+}
+
+type Step struct {
+	PolicyID string
+	Within   time.Duration
 }
 
 type IPRule struct {
@@ -344,6 +373,52 @@ func attach(p PolicySpec, routes []*Route) error {
 			rule.Prefixes = append(rule.Prefixes, prefix)
 		}
 		apply = func(r *Route) error { r.IPs = append(r.IPs, rule); return nil }
+	case "risk":
+		rule := RiskRule{PolicyID: p.ID, Monitor: monitor, ACR: d.ACRValues}
+		for at, out := range map[*int]*int{d.ChallengeAt: &rule.ChallengeAt, d.BlockAt: &rule.BlockAt} {
+			if at == nil {
+				continue
+			}
+			if *at < minRisk || *at > 100 {
+				return fmt.Errorf("risk thresholds must be from %d to 100", minRisk)
+			}
+			*out = *at
+		}
+		if rule.ChallengeAt == 0 && rule.BlockAt == 0 {
+			return errors.New("risk needs challenge_at or block_at")
+		}
+		if (rule.ChallengeAt > 0) != (len(rule.ACR) > 0) {
+			return errors.New("challenge_at and acr_values belong together")
+		}
+		for _, v := range rule.ACR {
+			if !acrValue.MatchString(v) { // it is written into a header
+				return errors.New("invalid acr value")
+			}
+		}
+		apply = func(r *Route) error { r.Risks = append(r.Risks, rule); return nil }
+	case "flow":
+		f, err := d.flow(p.ID, monitor)
+		if err != nil {
+			return err
+		}
+		apply = func(r *Route) error {
+			if f.Kind != flow.After && !countable(r, f) {
+				return fmt.Errorf("%s %s: %q is not a required property of a fitting type", r.Method, r.Template, f.Body)
+			}
+			r.Flows = append(r.Flows, f)
+			return nil
+		}
+		if f.Kind == flow.After {
+			found := false
+			for _, r := range routes {
+				if d.After.covers(r) {
+					r.Steps, found = append(r.Steps, Step{PolicyID: p.ID, Within: f.Window}), true
+				}
+			}
+			if !found {
+				return errors.New("the step that must come first matches no endpoint")
+			}
+		}
 	default:
 		return fmt.Errorf("unknown type %q", d.Type)
 	}
@@ -357,14 +432,55 @@ func attach(p PolicySpec, routes []*Route) error {
 	return nil
 }
 
-func (d Definition) matches(r *Route) bool {
-	if len(d.Match.Methods) > 0 && !slices.Contains(d.Match.Methods, r.Method) {
+// minRisk keeps weak signals, such as a new network or more traffic alone,
+// from ever stopping anyone: together they stay below it.
+const minRisk = 50
+
+var acrValue = regexp.MustCompile(`^[A-Za-z0-9:._/-]{1,200}$`)
+
+func (d Definition) flow(id string, monitor bool) (Flow, error) {
+	f := Flow{PolicyID: id, Monitor: monitor, Window: time.Duration(d.WindowSeconds) * time.Second}
+	given := 0
+	for kind, l := range map[flow.Kind]*FlowLimit{flow.Distinct: d.Distinct, flow.Total: d.Total} {
+		if l != nil {
+			f.Kind, f.Body, f.Limit, given = kind, l.Body, l.Limit, given+1
+		}
+	}
+	if d.After != nil {
+		f.Kind, given = flow.After, given+1
+	} else if f.Limit <= 0 || f.Body == "" {
+		return f, errors.New("a flow limit needs a body property and a positive limit")
+	}
+	if given != 1 || d.WindowSeconds < 1 {
+		return f, errors.New("flow needs window_seconds and exactly one of distinct, total or after")
+	}
+	return f, nil
+}
+
+// countable makes sure the property is always there and can be counted, because
+// a request without it would otherwise avoid the limit.
+func countable(r *Route, f Flow) bool {
+	if r.BodySchema == nil || !r.BodyRequired || !slices.Contains(r.BodySchema.Required, f.Body) {
 		return false
 	}
-	if prefix, ok := strings.CutSuffix(d.Match.Path, "*"); ok {
+	p := r.BodySchema.Properties[f.Body]
+	if p == nil || p.Value == nil || p.Value.Nullable {
+		return false
+	}
+	number := p.Value.Type.Is("integer") || p.Value.Type.Is("number")
+	return number || f.Kind == flow.Distinct && p.Value.Type.Is("string")
+}
+
+func (d Definition) matches(r *Route) bool { return d.Match.covers(r) }
+
+func (m Match) covers(r *Route) bool {
+	if len(m.Methods) > 0 && !slices.Contains(m.Methods, r.Method) {
+		return false
+	}
+	if prefix, ok := strings.CutSuffix(m.Path, "*"); ok {
 		return strings.HasPrefix(r.Template, prefix)
 	}
-	return d.Match.Path == r.Template
+	return m.Path == r.Template
 }
 
 func (n *node) insert(r *Route) error {

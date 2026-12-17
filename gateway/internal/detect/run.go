@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"sync/atomic"
 	"time"
@@ -18,11 +19,14 @@ import (
 	"github.com/twmb/franz-go/pkg/kgo"
 
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/pipeline"
+	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/risk"
 )
 
 const (
 	settingsEvery = 3 * time.Second
 	profilesEvery = time.Minute
+	publishEvery  = 30 * time.Second
+	retryPublish  = 2 * time.Second
 	// Limits what a botnet can do to the alert list.
 	newAlertsPerHour = 200
 	worthSaving      = 20
@@ -40,7 +44,11 @@ type Detector struct {
 	Database string
 	Topic    string
 	Connect  func(...kgo.Opt) (*kgo.Client, error)
-	ready    atomic.Bool
+	// Scores tells the gateways. Without it, scores are only stored.
+	Scores interface {
+		Publish(ctx context.Context, scores map[risk.Entity]risk.Score) error
+	}
+	ready atomic.Bool
 }
 
 // Ready is also true for a detector that waits to take over.
@@ -69,6 +77,9 @@ type session struct {
 	pending map[alertKey]*change
 	// What changed since profiles were last saved, and when that was.
 	profilesSaved, settingsRead time.Time
+
+	hot       map[Entity]bool // has a risk score
+	published time.Time       // when all scores were last sent to the gateways
 }
 
 type alertKey struct {
@@ -108,7 +119,7 @@ func (d *Detector) work(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	s := &session{db: db, engine: NewEngine(rules), next: map[int32]int64{}, pending: map[alertKey]*change{}, profilesSaved: time.Now()}
+	s := &session{db: db, engine: NewEngine(rules), next: map[int32]int64{}, pending: map[alertKey]*change{}, profilesSaved: time.Now(), hot: map[Entity]bool{}}
 	if err := s.load(ctx, rules); err != nil {
 		return err
 	}
@@ -156,11 +167,46 @@ func (d *Detector) work(ctx context.Context) error {
 			}
 		}
 		all := time.Since(s.profilesSaved) > profilesEvery
-		if moved || all {
+		changed := slices.Collect(maps.Keys(s.engine.RiskChanged))
+		if moved || all || len(changed) > 0 {
 			if err := s.save(ctx, all); err != nil {
 				return err
 			}
 		}
+		if d.Scores != nil {
+			d.publish(ctx, s, changed)
+		}
+	}
+}
+
+// publish sends new scores at once and all of them now and then, because Redis
+// may have lost them. Failing here only means that gateways act later.
+func (d *Detector) publish(ctx context.Context, s *session, changed []Entity) {
+	for _, e := range changed {
+		s.hot[e] = true
+	}
+	if time.Since(s.published) > publishEvery {
+		changed = slices.Collect(maps.Keys(s.hot))
+	}
+	if len(changed) == 0 {
+		return
+	}
+	now, scores := time.Now(), map[risk.Entity]risk.Score{}
+	for _, e := range changed {
+		r := s.engine.Risk(e)
+		score := risk.Score{Value: r.Score(now), At: now, Since: r.since()}
+		if score.Value < 1 {
+			delete(s.hot, e)
+		}
+		scores[risk.Entity(e)] = score
+	}
+	ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	if err := d.Scores.Publish(ctx, scores); err != nil {
+		slog.Warn("risk scores not sent to the gateways", "error", err, "scores", len(scores))
+		s.published = now.Add(retryPublish - publishEvery) // send all of them soon
+	} else if len(changed) >= len(s.hot) {
+		s.published = now
 	}
 }
 
@@ -283,13 +329,14 @@ func (s *session) load(ctx context.Context, rules []Rule) error {
 			return err
 		}
 		s.engine.SetRisk(e, r)
+		s.hot[e] = true
 		return nil
 	})
 	return err
 }
 
 func (s *session) readSettings(ctx context.Context) error {
-	n := Settings{Off: map[[2]string]bool{}, Threshold: map[[2]string]int{}, Suppressed: map[Suppression]time.Time{}, Deprecated: map[[2]string]bool{}}
+	n := Settings{Off: map[[2]string]bool{}, Threshold: map[[2]string]int{}, Suppressed: map[Suppression]time.Time{}, Deprecated: map[[2]string]bool{}, Reset: map[Entity]time.Time{}}
 	var tenant, rule, kind, id string
 	var enabled bool
 	var threshold *int
@@ -325,7 +372,16 @@ func (s *session) readSettings(ctx context.Context) error {
 	if _, err := pgx.ForEachRow(rows, []any{&tenant, &id}, func() error { n.Deprecated[[2]string{tenant, id}] = true; return nil }); err != nil {
 		return err
 	}
+	var at time.Time
+	rows, err = s.db.Query(ctx, "SELECT tenant_id::text, entity_kind, entity_id, max(created_at) FROM risk_resets WHERE created_at > now() - interval '1 day' GROUP BY 1, 2, 3")
+	if err != nil {
+		return err
+	}
+	if _, err := pgx.ForEachRow(rows, []any{&tenant, &kind, &id, &at}, func() error { n.Reset[Entity{tenant, kind, id}] = at; return nil }); err != nil {
+		return err
+	}
 	s.engine.Settings, s.settingsRead = n, time.Now()
+	s.engine.ApplyResets()
 	return nil
 }
 

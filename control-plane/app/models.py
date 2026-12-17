@@ -152,8 +152,62 @@ class ResponseFields(Strict):
     unless_roles: list[Role] = []
 
 
+class Risk(Strict):
+    """Acts on the caller's risk score. A challenge asks users for a new, strong
+    login; API keys are refused, because they cannot log in. Watches by default,
+    because thresholds need real traffic to be chosen well."""
+
+    type: Literal["risk"]
+    mode: Literal["enforce", "monitor"] = "monitor"
+    match: Match
+    # From 50, so that weak signals alone never stop anyone.
+    challenge_at: Annotated[int, Field(ge=50, le=100)] | None = None
+    block_at: Annotated[int, Field(ge=50, le=100)] | None = None
+    # Values of the token's acr claim that count as strong.
+    acr_values: list[Annotated[str, Field(pattern=r"^[A-Za-z0-9:._/-]{1,200}$")]] = Field([], max_length=5)
+
+    @model_validator(mode="after")
+    def meaningful(self):
+        if self.challenge_at is None and self.block_at is None:
+            raise ValueError("give challenge_at, block_at or both")
+        if (self.challenge_at is None) == bool(self.acr_values):
+            raise ValueError("challenge_at and acr_values belong together")
+        if self.challenge_at and self.block_at and self.challenge_at >= self.block_at:
+            raise ValueError("challenge_at must be below block_at")
+        return self
+
+
+class FlowLimit(Strict):
+    body: Name
+    limit: Annotated[float, Field(gt=0, le=1e15, allow_inf_nan=False)]
+
+
+class Flow(Strict):
+    """Limits a business process per caller, over `window_seconds`: how many
+    different values a body property may take, how much it may add up to, or which
+    request must have succeeded before."""
+
+    type: Literal["flow"]
+    mode: Literal["enforce", "monitor"] = "enforce"
+    match: Match
+    window_seconds: int = Field(ge=1, le=604_800)
+    distinct: FlowLimit | None = None
+    total: FlowLimit | None = None
+    after: Match | None = None
+
+    @model_validator(mode="after")
+    def exactly_one(self):
+        if sum(v is not None for v in (self.distinct, self.total, self.after)) != 1:
+            raise ValueError("give exactly one of distinct, total or after")
+        if self.distinct and self.distinct.limit > 1000:
+            raise ValueError("at most 1000 different values can be counted")
+        return self
+
+
 class Definition(RootModel):
-    root: Annotated[Authorization | RateLimit | Ip | ResponseFields, Field(discriminator="type")]
+    root: Annotated[
+        Authorization | RateLimit | Ip | ResponseFields | Risk | Flow, Field(discriminator="type")
+    ]
 
 
 Reason = Annotated[str, Field(min_length=3, max_length=500)]
@@ -230,6 +284,12 @@ class SuppressionIn(Strict):
     entity_kind: Literal["user", "api_key", "ip", "endpoint"]
     entity_id: Annotated[str, Field(min_length=1, max_length=1100, pattern=r"^[^\x00]+$")]
     hours: Annotated[int, Field(ge=1, le=720)]
+    reason: Annotated[str, Field(min_length=10, max_length=500)]
+
+
+class RiskResetIn(Strict):
+    entity_kind: Literal["user", "api_key", "ip"]
+    entity_id: Annotated[str, Field(min_length=1, max_length=256, pattern=r"^[^\x00]+$")]
     reason: Annotated[str, Field(min_length=10, max_length=500)]
 
 

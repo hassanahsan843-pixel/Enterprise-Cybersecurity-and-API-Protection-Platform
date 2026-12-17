@@ -42,6 +42,7 @@ EXPECTED = {
     ("GET", f"{P}/alerts/{{alert_id}}"): "alerts:read",
     ("PUT", f"{P}/alerts/{{alert_id}}/status"): "alerts:write",
     ("GET", f"{P}/risk"): "alerts:read",
+    ("POST", f"{P}/risk/resets"): "alerts:write",
     ("GET", f"{P}/rules"): "rules:read",
     ("PUT", f"{P}/rules/{{rule}}"): "rules:write",
     ("GET", f"{P}/suppressions"): "rules:read",

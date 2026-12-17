@@ -50,6 +50,10 @@ Anonymous internet client; authenticated customer; malicious or careless tenant 
 | T32 | Denial | A botnet buries real alerts under thousands of others | Repeats joined; at most 200 new alerts per rule, tenant and hour | Proven |
 | T33 | Repudiation | An administrator silences detection | Second login check, audit entry, suppressions end after 30 days at most | In place; one person can still switch a rule off |
 | T34 | Denial | A crafted event stops detection for everyone | Unreadable events skipped | Proven |
+| T35 | Spoofing | A stolen token is used after the attack was noticed | New, strong login required; older logins do not count | Proven; a thief with the second factor passes |
+| T36 | Elevation | A low risk score or a new login opens something forbidden | Risk runs after authorization and can only refuse | Proven |
+| T37 | Denial | Customers are refused because of others at their address | The address's risk is not used for callers who are logged in | Proven |
+| T38 | Tampering | Valid requests are combined to empty an account | Totals, recipients and steps counted atomically across gateways | Proven; counters are lost when Redis restarts |
 
 ## Accepted limits
 

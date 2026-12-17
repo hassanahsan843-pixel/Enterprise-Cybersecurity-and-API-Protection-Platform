@@ -23,6 +23,26 @@ def limit(path, methods, requests, seconds):
     }
 
 
+def flow(path, methods, seconds, **rule):
+    return {
+        "type": "flow",
+        "match": {"path": path, "methods": methods},
+        "window_seconds": seconds,
+        **rule,
+    }
+
+
+def risk(path, mode):
+    return {
+        "type": "risk",
+        "mode": mode,
+        "match": {"path": path},
+        "challenge_at": 50,
+        "block_at": 70,
+        "acr_values": ["mfa"],
+    }
+
+
 ACCOUNT, CUSTOMER = "/api/v1/accounts/{account_id}", "/api/v1/customers/{customer_id}"
 OWN_ACCOUNT = {"param": "account_id", "claim": "account_ids"}
 OWN_PROFILE = {"param": "customer_id", "claim": "customer_id"}
@@ -60,6 +80,13 @@ POLICIES = {
     },
     "Payment limit": limit("/api/v1/payments", ["POST"], 10, 60),
     "Account read limit": limit(ACCOUNT, ["GET"], 1200, 60),
+    "Payments per day": flow("/api/v1/payments", ["POST"], 86_400, total={"body": "amount", "limit": 50_000}),
+    "New recipients": flow("/api/v1/payments", ["POST"], 600, distinct={"body": "to_account", "limit": 5}),
+    "Reports only after looking at an account": flow(
+        "/api/v1/reports/{report_id}", ["GET"], 600, after={"path": ACCOUNT, "methods": ["GET"]}
+    ),
+    # Only watches: the simulator attacks with the same customers all the time.
+    "Risky callers": risk("/*", "monitor"),
     "Blocked network": {
         "type": "ip",
         "match": {"path": "/*"},
@@ -112,11 +139,8 @@ def tenant(slug: str) -> None:
         made = platform.post("/platform/members", json=member)
         if made.status_code != 409:  # already appointed
             made.raise_for_status()
-    if not new:
-        print(f"{slug}: already registered")
-        return
     admin, second = operator(f"{slug}-admin"), operator(f"{slug}-reviewer")  # changes need two people
-    for part in ("customer", "admin"):
+    for part in ("customer", "admin") if new else ():
         backend(platform, slug, f"{slug}-{part}", f"{slug}-{part}")
         body = {
             "name": f"{part}-api",
@@ -129,9 +153,11 @@ def tenant(slug: str) -> None:
         result = admin.post(f"/apis/{api['id']}/import-openapi", content=document).raise_for_status().json()
         print(f"{slug}: {part}-api registered with {result['endpoints']} endpoints")
     wanted = POLICIES | (BANK_B if slug == "bank-b" else {})
-    for name, definition in wanted.items():
-        activate(admin, second, name, definition, "Initial setup of the lab")
-    print(f"{slug}: {len(wanted)} policies active")
+    # After an upgrade, only policies that are new in the lab are missing.
+    have = {p["name"] for p in admin.get("/policies").raise_for_status().json()}
+    for name in wanted.keys() - have:
+        activate(admin, second, name, wanted[name], "Initial setup of the lab")
+    print(f"{slug}: {len(wanted.keys() - have)} policies added")
 
 
 def ready(slug: str, who: str, path: str = "accounts/acc-1001") -> bool:

@@ -45,10 +45,10 @@ func (e *Engine) settle(ctx context.Context, r *Request) string {
 		}
 		switch d.Outcome {
 		case "allow":
-			return allowed
+			return e.finish(ctx, r)
 		case "verify":
 			r.verify = true
-			return allowed
+			return e.finish(ctx, r)
 		}
 		for _, l := range d.Lookups {
 			owner, err := e.Owners.Owner(ctx, r.Tenant, r.Route, l.Resource, l.ID)
@@ -63,4 +63,12 @@ func (e *Engine) settle(ctx context.Context, r *Request) string {
 		}
 	}
 	return "OBJECT_NOT_OWNED"
+}
+
+// finish is the last step of every request that is otherwise allowed.
+func (e *Engine) finish(ctx context.Context, r *Request) string {
+	if reason := e.flows(ctx, r); reason != "" {
+		return reason
+	}
+	return allowed
 }

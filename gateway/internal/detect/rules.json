@@ -35,6 +35,11 @@
     "threshold": 15, "window_s": 300, "cooldown_s": 1800, "severity": "MEDIUM", "confidence": 75, "category": "request", "strength": 80, "floor": 55
   },
   {
+    "id": "flow_abuse", "version": 1, "title": "Keeps running into the limits of a business process",
+    "by": "identity", "reasons": ["FLOW_LIMIT_EXCEEDED", "FLOW_STEP_MISSING"],
+    "threshold": 5, "window_s": 600, "cooldown_s": 1800, "severity": "HIGH", "confidence": 70, "category": "request", "strength": 90, "floor": 55
+  },
+  {
     "id": "key_from_new_network", "version": 1, "title": "API key refused repeatedly from a network it never used before",
     "by": "identity", "types": ["AUTHORIZATION_FAILURE", "SCHEMA_VIOLATION", "RATE_LIMIT_EXCEEDED"], "new_network": true,
     "threshold": 3, "window_s": 3600, "cooldown_s": 3600, "severity": "HIGH", "confidence": 70, "category": "reputation", "strength": 90, "floor": 60

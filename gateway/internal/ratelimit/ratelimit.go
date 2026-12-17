@@ -3,11 +3,8 @@ package ratelimit
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"math"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	lru "github.com/hashicorp/golang-lru/v2"
@@ -29,23 +26,11 @@ if wait > 0 then return wait end
 redis.call('SET', KEYS[1], string.format('%.0f', next_tat), 'PX', math.ceil((next_tat - now) / 1000))
 return 0`)
 
-const (
-	// Envoy gives a whole decision one second, so Redis gets a small part.
-	redisBudget = 75 * time.Millisecond
-	// After this many failures in a row, stop asking for a moment.
-	failuresToOpen = 3
-	openFor        = time.Second
-)
-
-// ErrUnavailable means the shared counter cannot be used right now.
-var ErrUnavailable = errors.New("rate limit store unavailable")
-
 type Limiter struct {
 	rdb      *redis.Client
 	fallback *Local
 
-	failures  atomic.Int32
-	openUntil atomic.Int64 // Unix nanoseconds
+	breaker Breaker
 }
 
 func New(rdb *redis.Client) *Limiter { return &Limiter{rdb: rdb, fallback: NewLocal()} }
@@ -53,35 +38,11 @@ func New(rdb *redis.Client) *Limiter { return &Limiter{rdb: rdb, fallback: NewLo
 // Allow returns how long to wait; zero means allowed. An error means the
 // shared counter is unavailable and the caller must choose what to do.
 func (l *Limiter) Allow(ctx context.Context, key string, limit int, window time.Duration) (time.Duration, error) {
-	if time.Now().UnixNano() < l.openUntil.Load() {
-		return 0, ErrUnavailable
-	}
-	ctx, cancel := context.WithTimeout(ctx, redisBudget)
-	defer cancel()
 	step := max(1, window.Microseconds()/int64(limit))
-	type answer struct {
-		wait int64
-		err  error
-	}
-	done := make(chan answer, 1)
-	go func() { // a name lookup can ignore the deadline, so do not wait for it
-		wait, err := gcra.Run(ctx, l.rdb, []string{key}, step, step*int64(limit)).Int64()
-		done <- answer{wait, err}
-	}()
-	var a answer
-	select {
-	case a = <-done:
-	case <-ctx.Done():
-		a.err = ctx.Err()
-	}
-	if a.err != nil {
-		if l.failures.Add(1) >= failuresToOpen {
-			l.openUntil.Store(time.Now().Add(openFor).UnixNano())
-		}
-		return 0, fmt.Errorf("%w: %w", ErrUnavailable, a.err)
-	}
-	l.failures.Store(0)
-	return time.Duration(a.wait) * time.Microsecond, nil
+	wait, err := Ask(ctx, &l.breaker, func(ctx context.Context) (int64, error) {
+		return gcra.Run(ctx, l.rdb, []string{key}, step, step*int64(limit)).Int64()
+	})
+	return time.Duration(wait) * time.Microsecond, err
 }
 
 // AllowLocal is the conservative fallback when Redis is down: half the limit,

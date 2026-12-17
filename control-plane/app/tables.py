@@ -119,6 +119,10 @@ risk_scores = _t(
     "risk_scores", _c("tenant_id", Uuid), _c("entity_kind"), _c("entity_id"), _c("score", Integer),
     _ts("scored_at"), _c("signals", JSONB),
 )  # fmt: skip
+risk_resets = _t(
+    "risk_resets", _id(), _c("tenant_id", Uuid), _c("entity_kind"), _c("entity_id"), _c("reason"),
+    _c("created_by"), _ts("created_at"),
+)  # fmt: skip
 audit_logs = _t(
     "audit_logs", _id(), Column("seq", BigInteger, FetchedValue()), _c("tenant_id", Uuid), _ts("occurred_at"), _c("actor"), _c("action"),
     _c("target_type"), _c("target_id"), _c("detail", JSONB),

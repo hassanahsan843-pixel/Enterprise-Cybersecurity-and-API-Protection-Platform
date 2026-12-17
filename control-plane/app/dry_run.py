@@ -22,6 +22,9 @@ SKIPPED = ("AUTHENTICATION_FAILURE", "UNKNOWN_ENDPOINT", "PROTOCOL_VIOLATION", "
 
 
 async def compare(c, tenant_id, policy_id, version, hours: int) -> dict:
+    if version["definition"]["type"] in ("risk", "flow"):
+        # They depend on what was known about each caller at the time.
+        raise HTTPException(422, "Use monitor mode to see what this policy would do")
     tenant = (await c.execute(select(tenants).where(tenants.c.id == tenant_id))).mappings().one()
     current = await tenant_entry(c, tenant)
     current |= {"credentials": [], "revocations": []}  # not needed, so not sent
