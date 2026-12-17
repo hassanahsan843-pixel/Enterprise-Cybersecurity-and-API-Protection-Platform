@@ -27,7 +27,15 @@ RECENT = timedelta(minutes=10)
 # a session survives without an answer.
 RECHECK, UNANSWERED = timedelta(minutes=5), timedelta(minutes=15)
 
-READ = {"apis:read", "policies:read", "events:read", "credentials:read", "alerts:read", "rules:read"}
+READ = {
+    "apis:read",
+    "policies:read",
+    "events:read",
+    "credentials:read",
+    "alerts:read",
+    "rules:read",
+    "scans:read",
+}
 ANALYSE = READ | {"alerts:write"}
 ROLE_PERMISSIONS: dict[str, set[str]] = {
     "security_analyst": ANALYSE,
@@ -38,6 +46,7 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
         "policies:approve",
         "policies:override",
         "rules:write",
+        "scans:write",
         "credentials:write",
         "audit:read",
         "tokens:revoke",
@@ -50,6 +59,7 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
         "tenants:write",
         "platform-events:read",
         "gateways:read",
+        "scanning:write",
         "upstreams:read",
         "upstreams:write",
         "platform-members:read",

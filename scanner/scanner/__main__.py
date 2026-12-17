@@ -12,6 +12,8 @@ import httpx
 
 from scanner import discovery
 from scanner.healthcheck import BEAT
+from scanner.scans import Runner
+from scanner.session import Callbacks
 from scanner.targets import Refused, Targets
 
 log = logging.getLogger("scanner")
@@ -50,10 +52,13 @@ def main() -> None:
         ) as control,
         httpx.Client(timeout=discovery.LIMITS, **options) as backends,
     ):
+        callbacks = Callbacks(8099, os.environ["AEGIS_CALLBACK_URL"])
+        gateway = os.environ["AEGIS_GATEWAY_URL"]
+        runner = Runner(control, backends, targets, gateway, callbacks, BEAT.touch)
         while True:
             BEAT.touch()
             try:
-                busy = discover(control, backends, targets)
+                busy = discover(control, backends, targets) or runner.next()
             except (httpx.HTTPError, Refused, ValueError) as e:
                 log.warning("round not finished: %s", type(e).__name__)
                 busy = 0

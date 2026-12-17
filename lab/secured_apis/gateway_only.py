@@ -18,7 +18,7 @@ used: dict[str, float] = {}
 
 
 async def approved_by_gateway(request: Request) -> None:
-    if request.url.path.startswith("/_lab/"):
+    if request.url.path.startswith(("/_lab/", "/.well-known/")):
         return
     try:
         claims = jwt.decode(

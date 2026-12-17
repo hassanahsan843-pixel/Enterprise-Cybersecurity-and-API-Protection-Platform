@@ -1,0 +1,21 @@
+# Every weakness planted in the vulnerable bank, to score the scanner against.
+# The scanner never sees this file. `test` and `path` say which finding counts
+# as a hit. Findings that are not listed here are printed for review.
+
+bank-a-customer:
+  - { owasp: API1, what: Read another customer's account, test: object_read, at: "GET /api/v1/accounts/{account_id}" }
+  - { owasp: API1, what: Read another customer's profile, test: object_read, at: "GET /api/v1/customers/{customer_id}" }
+  - { owasp: API1, what: Change another customer's profile, test: object_change, at: "PATCH /api/v1/customers/{customer_id}" }
+  - { owasp: API1, what: Pay from another customer's account, test: object_change, at: "POST /api/v1/payments" }
+  - { owasp: API2, what: Tokens are not checked, test: no_login, at: "GET /api/v1/accounts/{account_id}" }
+  - { owasp: API3, what: Profile shows national ID and internal score, test: sensitive_reply, at: "GET /api/v1/customers/{customer_id}" }
+  - { owasp: API3, what: Profile update accepts any field, test: undeclared_change, at: "PATCH /api/v1/customers/{customer_id}" }
+  - { owasp: API4, what: No limit on payments, test: no_rate_limit, at: "POST /api/v1/payments" }
+  - { owasp: API6, what: Payments below the minimum are accepted, test: limit_ignored, at: "POST /api/v1/payments" }
+  - { owasp: API7, what: Webhook test fetches any address, test: forged_request, at: "POST /api/v1/webhooks/test" }
+  - { owasp: API8, what: Errors include a stack trace, test: error_details, at: "GET /api/v1/reports/{report_id}" }
+  - { owasp: API9, what: Undocumented list of all customers, test: undocumented_data, at: "GET /api/v1/internal/users" }
+bank-a-admin:
+  - { owasp: API5, what: Customer lists all users, test: function_read, at: "GET /api/v1/admin/users" }
+  - { owasp: API5, what: Customer freezes an account, test: function_change, at: "POST /api/v1/admin/accounts/{account_id}/freeze" }
+  - { owasp: API3, what: User list shows national IDs and internal scores, test: sensitive_reply, at: "GET /api/v1/admin/users" }

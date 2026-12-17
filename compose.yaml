@@ -247,6 +247,9 @@ services:
       AEGIS_SCANNER_TOKEN: ${AEGIS_SCANNER_TOKEN:?}
       AEGIS_UPSTREAM_NETWORKS: 10.213.0.0/24
       AEGIS_RESERVED_HOSTS: envoy
+      AEGIS_GATEWAY_URL: http://envoy:8080
+      # Where a backend ends up if it calls any address it is given.
+      AEGIS_CALLBACK_URL: http://scanner:8099
     networks: [scan, lab]
     read_only: true
     tmpfs: [/tmp]
@@ -307,7 +310,7 @@ services:
   # Tenant A runs the vulnerable bank, tenant B the secured one.
   bank-a-customer:
     <<: *lab
-    environment: { HTTP_PROXY: "http://10.213.0.250:3128", HTTPS_PROXY: "http://10.213.0.250:3128", NO_PROXY: "issuer,bank-a-admin" }
+    environment: { HTTP_PROXY: "http://10.213.0.250:3128", HTTPS_PROXY: "http://10.213.0.250:3128", NO_PROXY: "issuer,bank-a-admin,scanner" }
     command: [uvicorn, "lab.vulnerable_apis.customer:app", --host, 0.0.0.0, --port, "8000", --log-level, warning]
   bank-a-admin:
     <<: *lab

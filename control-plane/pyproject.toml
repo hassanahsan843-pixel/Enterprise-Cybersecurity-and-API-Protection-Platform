@@ -19,7 +19,7 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["jsonschema[format]", "pytest", "pytest-asyncio"]
+dev = ["cvss", "jsonschema[format]", "pytest", "pytest-asyncio"]
 
 [tool.uv]
 package = false

@@ -18,7 +18,8 @@ flowchart LR
   cp <--> pg
   admin([Administrator]) --> cp
   scan[Scanner] -->|fetches work, returns results| cp
-  scan -->|harmless questions| bank
+  scan -->|tests, with the owner's permission| bank
+  scan -->|the same tests| envoy
 ```
 
 | Part | Job | Never does |
@@ -29,7 +30,7 @@ flowchart LR
 | Control plane | Tenants, APIs, specifications, policies, keys, events | Take part in live traffic |
 | Processor | Checks events and stores them | Decide about a request |
 | Detector | Finds attacks that span several requests, and scores risk | Give anyone access |
-| Scanner | Asks backends whether undocumented paths exist | Reach the database, Redis, Kafka or a gateway |
+| Scanner | Tests backends for weaknesses, and asks whether undocumented paths exist | Reach the database, Redis, Kafka or a gateway |
 | Kafka | Holds events until they are stored and analysed | Delay a request |
 | PostgreSQL | Stores everything; row-level security separates tenants | Rely on the application to filter |
 | Redis | Rate and flow counters, copies of risk scores | Hold anything that must survive |
@@ -115,6 +116,19 @@ With discovery switched on for an API, the scanner checks paths that clients ask
 | `GET /sensitive-data` | Fields that probably hold sensitive data |
 | `GET /posture` | Security score, what lowers it, how to improve it, and its history |
 
+## Vulnerability scans
+
+A scan tests one API for the weaknesses of the OWASP API Security Top 10, directly at the backend or through the gateway. The backend must show that its owner agrees, and findings are proven with control requests ([ADR 0014](adr/0014-scanner.md)).
+
+| Request | Purpose |
+|---|---|
+| `POST /api/v1/scan-targets` | Permits scans of a backend and returns the token it must show |
+| `POST /api/v1/scans` | Starts a scan with the given test accounts |
+| `GET /api/v1/scans/{id}` | Findings, and what was not tested and why |
+| `GET /api/v1/scans/{id}/comparison?other=` | What the gateway stops, and what it leaves |
+| `POST /api/v1/scans/{id}/cancel` | Stops a scan |
+| `PUT /api/v1/platform/scanning` | Stops everything the scanner does, for all tenants |
+
 ## Networks
 
 | Network | Members | Reachable from the host |
@@ -142,7 +156,7 @@ With discovery switched on for an API, the scanner checks paths that clients ask
 | Backend | Its own routes fail. Requests that need an ownership answer are refused with 503 |
 | Keycloak | Nobody can log in. Running sessions stop after 15 minutes. Gateways are not affected |
 | Token issuer | Known signing keys keep working |
-| Scanner | No new finds. Nothing else is affected |
+| Scanner | No new finds. A running scan fails after two minutes. Nothing else is affected |
 
 ## Configuration safety
 
@@ -162,6 +176,7 @@ The control plane checks a policy against the imported specifications before act
 - Only OpenAPI 3.0 and JSON bodies up to 64 KB. Schemas using `allOf`, `anyOf` or `oneOf` keep undeclared fields unless they say `additionalProperties: false`.
 - Outbound HTTPS is controlled by name and port only. Backends on one network can reach each other.
 - Discovery finds only paths that someone asked for, on backends that answer `OPTIONS` in the usual way.
+- The scanner tests business logic only for number ranges, and the use of third parties not at all. Severities are fixed per test.
 - The security score depends on how much the specification says, and its weights are judgement.
 - Risk thresholds are not calibrated until G5. Use monitor mode before enforcing them.
 - Flow limits start again from zero when Redis restarts, and count per caller, not per person.

@@ -15,6 +15,8 @@ A fictional bank used to test the platform.
 
 ## Planted weaknesses
 
+[`planted.yaml`](planted.yaml) lists them for scoring the scanner.
+
 | Weakness | Where | OWASP |
 |---|---|---|
 | Any customer can read any account or profile | `GET /accounts/{id}`, `GET /customers/{id}` | API1 |

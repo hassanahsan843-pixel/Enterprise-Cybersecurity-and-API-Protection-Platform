@@ -29,7 +29,7 @@ Anonymous internet client; authenticated customer; malicious or careless tenant 
 | T11 | Tampering | Forged or replayed old policy bundle | Signature, increasing number, signed freshness | Proven |
 | T12 | Elevation | Administrator approves their own policy | Two-person rule in the database | Proven, including login with a second factor; that two accounts are two people is checked by the platform administrator |
 | T13 | Repudiation | Audit history altered | Append-only, hash chain, external copy | Chain proven; external copy planned (G6) |
-| T14 | Disclosure | SSRF through upstreams, OpenAPI `$ref`, scanner, webhooks | Address checks after DNS, allowlists | Proven for upstreams, including DNS changes, and for `$ref`; request schemas refuse unlisted webhook targets; outbound connections refused unless listed; scanner G4 |
+| T14 | Disclosure | SSRF through upstreams, OpenAPI `$ref`, scanner, webhooks | Address checks after DNS, allowlists | Proven for upstreams, including DNS changes, and for `$ref`; request schemas refuse unlisted webhook targets; outbound connections refused unless listed; the scanner connects only to checked addresses |
 | T15 | Tampering | Stored XSS or spreadsheet formulas in event data | Escaping, CSP, safe exports | Planned (G6) |
 | T16 | Denial | Attacker locks out a victim using failures in their name | Risk attaches to source; step-up for accounts | Planned (G3) |
 | T17 | Tampering | Baseline poisoning | Slow updates, absolute limits, peers | Proven with simulated time |
@@ -61,6 +61,11 @@ Anonymous internet client; authenticated customer; malicious or careless tenant 
 | T43 | Elevation | A backend takes over the scanner | No database, Redis, Kafka or gateway access; token for its own work only | Network proven; it can still report wrong results |
 | T44 | Disclosure | The scanner is sent to an internal address | Address checked after the lookup, then pinned; our own hosts refused | Proven |
 | T45 | Denial | Invented paths fill the inventory | At most 500 per API; identifiers merged; odd paths ignored | Proven |
+| T46 | Elevation | The scanner is used to attack someone else's system | Registered by the platform, permitted by the tenant, token shown by the backend before every scan | Proven |
+| T47 | Denial | A scan overloads or damages a backend | Budget, pace, emergency stop, no changes without permission, none in production, never `DELETE` | Proven; permitted changes such as payments are real |
+| T48 | Disclosure | Test logins are stolen from the database | Encrypted, deleted when the scan ends | Proven |
+| T49 | Tampering | A hostile backend puts text into reports | Only test names, status codes and field names in strict formats are accepted | Proven |
+| T50 | Repudiation | An attacker hides by posing as the scanner | Scan traffic has no privileges and raises alerts like any other | By design |
 
 ## Accepted limits
 
