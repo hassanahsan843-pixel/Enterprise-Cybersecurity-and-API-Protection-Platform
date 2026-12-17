@@ -94,7 +94,7 @@ func (p *Processor) handle(ctx context.Context, records []*kgo.Record) {
 	var good []item
 	var bad []rejected
 	for _, r := range records {
-		e, err := parse(r.Value)
+		e, err := Parse(r.Value)
 		if err != nil {
 			bad = append(bad, rejected{r, err.Error()})
 			continue
@@ -225,9 +225,9 @@ var (
 	}
 )
 
-// parse checks a message against schemas/security-event.v1.json. The errors
+// Parse checks a message against schemas/security-event.v1.json. The errors
 // name fields and never repeat their content.
-func parse(data []byte) (e events.Event, err error) {
+func Parse(data []byte) (e events.Event, err error) {
 	if len(data) > maxMessage {
 		return e, errors.New("too large")
 	}

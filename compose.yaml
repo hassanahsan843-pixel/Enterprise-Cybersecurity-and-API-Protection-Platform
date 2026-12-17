@@ -167,7 +167,8 @@ services:
         username="admin" password="${AEGIS_KAFKA_ADMIN_PASSWORD:?run scripts/dev.py env}"
         user_admin="${AEGIS_KAFKA_ADMIN_PASSWORD:?}"
         user_gateway="${AEGIS_KAFKA_GATEWAY_PASSWORD:?}"
-        user_processor="${AEGIS_KAFKA_PROCESSOR_PASSWORD:?}";
+        user_processor="${AEGIS_KAFKA_PROCESSOR_PASSWORD:?}"
+        user_detector="${AEGIS_KAFKA_DETECTOR_PASSWORD:?}";
       KAFKA_AUTHORIZER_CLASS_NAME: org.apache.kafka.metadata.authorizer.StandardAuthorizer
       KAFKA_SUPER_USERS: User:admin;User:ANONYMOUS # ANONYMOUS is the controller above
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
@@ -197,7 +198,8 @@ services:
     healthcheck: { disable: true }
     depends_on: { kafka: { condition: service_healthy }, gateway: { condition: service_started } }
 
-  # Stores events. Apart from the control plane, the only database client.
+  # Stores events. Apart from the control plane, only it and the detector use
+  # the database.
   processor:
     image: aegis-gateway:local
     command: [processor]
@@ -210,6 +212,24 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     healthcheck: { test: [CMD, /gateway, healthcheck, processor], interval: 2s, timeout: 2s, retries: 30 }
+    depends_on:
+      topics: { condition: service_completed_successfully }
+      migrate: { condition: service_completed_successfully }
+    restart: unless-stopped
+
+  # Finds attacks in the stream. It can only report: no request waits for it.
+  detector:
+    image: aegis-gateway:local
+    command: [detector]
+    environment:
+      AEGIS_KAFKA_ADDR: kafka:9092
+      AEGIS_KAFKA_PASSWORD: ${AEGIS_KAFKA_DETECTOR_PASSWORD:?}
+      AEGIS_EVENTS_URL: postgres://aegis_ingest:${AEGIS_INGEST_PASSWORD:?}@postgres/aegis
+    networks: [core, events]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck: { test: [CMD, /gateway, healthcheck, detector], interval: 2s, timeout: 2s, retries: 30 }
     depends_on:
       topics: { condition: service_completed_successfully }
       migrate: { condition: service_completed_successfully }

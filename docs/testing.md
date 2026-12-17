@@ -2,7 +2,7 @@
 
 | Command | Covers |
 |---|---|
-| `dev.py unit` | Go tests with real Redis and PostgreSQL; control plane tests against a real database |
+| `dev.py unit` | Go tests with real Redis, Kafka and PostgreSQL; control plane tests against a real database |
 | `dev.py attack` | Attacks through the running platform, then again with dependencies stopped |
 | `dev.py load` | Latency under constant load, with one attack in five requests |
 | `dev.py e2e` | A fresh platform, then `attack` and `load` |
@@ -45,9 +45,23 @@ Both gateways refused a revoked token, then all tokens of a user, within 1.8 sec
 
 ## Events
 
-With the processor or Kafka stopped, 60 blocked requests were sent each time. Decisions were as quick as usual, and after the restart all 60 events arrived exactly once. With Kafka down, the gateways were also restarted in between, so their events had to survive on disk.
+With the processor, the detector or Kafka stopped, 60 blocked requests were sent each time. Decisions were as quick as usual, and after the restart all 60 events arrived exactly once. With Kafka down, the gateways were also restarted in between, so their events had to survive on disk.
 
 Tests with a real Kafka also cover duplicates, junk, data the database refuses, replay, and the rights of each user.
+
+## Detection
+
+| Test on the running platform | Result |
+|---|---|
+| 12 attackers: object enumeration, functions of other roles, rate limit abuse, invalid requests | One alert each, also when the attack goes on. Slowest 0.3 s after the attack; the target is 2 s |
+| Forged tokens in a customer's name, and an endpoint scan | Reported against the address. The customer has no alert and no risk, and can still work |
+| 50 ordinary customers with typical mistakes | No alert |
+| An attack while the processor, detector or Kafka is stopped | One alert with all 60 events afterwards |
+| Another tenant looks for the alert | Not visible |
+
+The 50 customers show that the rules tolerate these mistakes. They are scripted, so this is **not a false alarm rate**; G5 measures that with labelled data.
+
+Tests with time under control also cover a detector restarted in the middle of an attack, events that arrive twice or out of order, decay of risk, learning of normal traffic, weekly patterns and baseline poisoning. Finding unusual traffic is shown only there, because it needs an hour of history.
 
 ## Load
 
@@ -59,6 +73,7 @@ The table was measured for G1. Single later runs at 200 requests per second, p50
 | G2b, login | 3.0 / 5.0 ms |
 | G2c, policy engine and reply inspection | 3.8 / 6.4 ms |
 | G3a, events through Kafka | 3.8 / 6.7 ms |
+| G3b, detection running beside it | 4.9 / 8.8 ms |
 
 One laptop runs the clients, gateway, database and backend together, so these numbers show overhead, **not capacity**. Each rate ran for 30 seconds, once.
 
@@ -81,4 +96,5 @@ Up to 500 requests per second the gateway adds about 2 ms at the median and 3 ms
 | Attack test | After an upgrade, Envoy used old addresses that now belonged to another bank | Envoy reconnects to the route server within about a second; the rest is a [known limit](architecture.md#known-limits) |
 | Attack test | A reply too large to inspect was refused but recorded as allowed | Recorded as `RESPONSE_TOO_LARGE` or `RESPONSE_INCOMPLETE` |
 | Attack test | The processor rejected events about broken HTTP framing, whose fields are empty | Fixed, and the event recovered from the dead letter topic |
+| Attack test | Events that two gateways delivered out of order could hide the last step of an attack | Every time window the late event belongs to is checked |
 | Review | An abandoned upload was recorded as allowed | Recorded as `BODY_INCOMPLETE` |

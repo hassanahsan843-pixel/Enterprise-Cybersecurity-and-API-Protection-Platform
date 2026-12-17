@@ -48,6 +48,8 @@ func main() {
 		start = runRoutes
 	case "processor":
 		start = runProcessor
+	case "detector":
+		start = runDetector
 	case "topics":
 		start = pipeline.Prepare
 	case "dlq":
@@ -56,7 +58,7 @@ func main() {
 		start = pipeline.ReplayDead
 	case "healthcheck":
 		os.Exit(healthcheck(adminAddr, "/readyz"))
-	case "healthcheck processor":
+	case "healthcheck processor", "healthcheck detector":
 		os.Exit(healthcheck(processorAddr, "/readyz"))
 	case "healthcheck routes":
 		os.Exit(routesHealthcheck())

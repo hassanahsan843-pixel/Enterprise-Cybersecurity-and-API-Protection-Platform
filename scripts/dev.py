@@ -210,12 +210,12 @@ def unit() -> None:
     os.environ["TEST_EVENTS_URL"] = (
         f"postgres://aegis_ingest:{secret['AEGIS_INGEST_PASSWORD']}@postgres/aegis_test"
     )
-    for user in ("ADMIN", "GATEWAY", "PROCESSOR"):
+    for user in ("ADMIN", "GATEWAY", "PROCESSOR", "DETECTOR"):
         os.environ[f"TEST_KAFKA_{user}"] = secret[f"AEGIS_KAFKA_{user}_PASSWORD"]
     run(
         "docker", "run", "--rm", "--network", "aegis_core", "--network", "aegis_events",
         "-e", "TEST_KAFKA_ADDR=kafka:9092", "-e", "TEST_KAFKA_ADMIN", "-e", "TEST_KAFKA_GATEWAY",
-        "-e", "TEST_KAFKA_PROCESSOR", "-v", f"{ROOT / 'gateway'}:/src", "-w", "/src",
+        "-e", "TEST_KAFKA_PROCESSOR", "-e", "TEST_KAFKA_DETECTOR", "-v", f"{ROOT / 'gateway'}:/src", "-w", "/src",
         "-v", "aegis-gocache:/go", "-e", "GOCACHE=/go/cache", "-e", "TEST_REDIS_ADDR=redis:6379",
         "-e", "TEST_REDIS_PASSWORD", "-e", "TEST_EVENTS_URL", GO,
         "sh", "-c", "go mod tidy -diff && go vet ./... && go test ./...",
@@ -268,8 +268,8 @@ def attack() -> None:
 
 
 def events_outage(simulate) -> None:
-    """Stop the event pipeline in two places. Nothing important may be lost."""
-    for stopped in ("processor", "kafka"):
+    """Stop the event pipeline in three places. Nothing important may be lost."""
+    for stopped in ("processor", "detector", "kafka"):
         run_id = token_hex(4)
         run("docker", "compose", "stop", stopped)
         simulate("degraded", stopped, run_id)

@@ -1,0 +1,57 @@
+[
+  {
+    "id": "credential_attack", "version": 1, "title": "Many invalid credentials from one address",
+    "by": "source", "reasons": ["TOKEN_INVALID", "TOKEN_SIGNATURE_INVALID", "TOKEN_WRONG_AUDIENCE", "TOKEN_WRONG_TYPE", "TOKEN_ISSUER_UNTRUSTED", "CROSS_TENANT_TOKEN", "API_KEY_INVALID", "CREDENTIALS_AMBIGUOUS"],
+    "threshold": 10, "window_s": 300, "cooldown_s": 1800, "severity": "HIGH", "confidence": 80, "category": "authentication", "strength": 90, "floor": 70
+  },
+  {
+    "id": "object_enumeration", "version": 1, "title": "Tried to reach several objects of others",
+    "by": "identity", "reasons": ["OBJECT_NOT_OWNED"], "distinct": "path",
+    "threshold": 3, "window_s": 600, "cooldown_s": 1800, "severity": "CRITICAL", "confidence": 90, "category": "authorization", "strength": 100, "floor": 85
+  },
+  {
+    "id": "object_denials", "version": 1, "title": "Repeatedly refused access to objects of others",
+    "by": "identity", "reasons": ["OBJECT_NOT_OWNED"],
+    "threshold": 10, "window_s": 600, "cooldown_s": 1800, "severity": "HIGH", "confidence": 70, "category": "authorization", "strength": 80, "floor": 60
+  },
+  {
+    "id": "function_abuse", "version": 1, "title": "Repeatedly tried functions of another role",
+    "by": "identity", "reasons": ["ROLE_REQUIRED", "ATTRIBUTE_REQUIRED"],
+    "threshold": 5, "window_s": 600, "cooldown_s": 1800, "severity": "HIGH", "confidence": 80, "category": "authorization", "strength": 90, "floor": 70
+  },
+  {
+    "id": "rate_limit_abuse", "version": 1, "title": "Keeps sending far above the rate limit",
+    "by": "identity", "reasons": ["RATE_LIMITED", "FLOOD"],
+    "threshold": 40, "window_s": 300, "cooldown_s": 1800, "severity": "MEDIUM", "confidence": 60, "category": "traffic", "strength": 80, "floor": 40
+  },
+  {
+    "id": "schema_probing", "version": 1, "title": "Sends many kinds of invalid requests",
+    "by": "identity", "types": ["SCHEMA_VIOLATION", "PROTOCOL_VIOLATION"], "distinct": "reason_route",
+    "threshold": 5, "window_s": 600, "cooldown_s": 1800, "severity": "MEDIUM", "confidence": 70, "category": "request", "strength": 80, "floor": 45
+  },
+  {
+    "id": "endpoint_scan", "version": 1, "title": "Searches for undocumented endpoints",
+    "by": "source", "types": ["UNKNOWN_ENDPOINT"], "distinct": "path",
+    "threshold": 15, "window_s": 300, "cooldown_s": 1800, "severity": "MEDIUM", "confidence": 75, "category": "request", "strength": 80, "floor": 55
+  },
+  {
+    "id": "key_from_new_network", "version": 1, "title": "API key refused repeatedly from a network it never used before",
+    "by": "identity", "types": ["AUTHORIZATION_FAILURE", "SCHEMA_VIOLATION", "RATE_LIMIT_EXCEEDED"], "new_network": true,
+    "threshold": 3, "window_s": 3600, "cooldown_s": 3600, "severity": "HIGH", "confidence": 70, "category": "reputation", "strength": 90, "floor": 60
+  },
+  {
+    "id": "deprecated_endpoint", "version": 1, "title": "Deprecated endpoint is still in use",
+    "by": "endpoint", "deprecated": true,
+    "threshold": 1, "window_s": 3600, "cooldown_s": 86400, "severity": "LOW", "confidence": 100
+  },
+  {
+    "id": "unusual_volume", "version": 1, "title": "Far more requests than usual for this identity",
+    "by": "identity", "volume": true,
+    "threshold": 150, "window_s": 300, "cooldown_s": 1800, "severity": "MEDIUM", "confidence": 50, "category": "traffic", "strength": 70, "floor": 0
+  },
+  {
+    "id": "endpoint_surge", "version": 1, "title": "Far more requests than usual for this endpoint",
+    "by": "endpoint", "volume": true,
+    "threshold": 2000, "window_s": 300, "cooldown_s": 1800, "severity": "MEDIUM", "confidence": 40
+  }
+]

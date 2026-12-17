@@ -324,7 +324,7 @@ def backends_at_runtime() -> None:
         name, paths[kind] = f"probe-{kind}-{run}", f"/probe-{kind}-{run}"
         seed.backend(platform, "bank-a", name, host)
         api = admin.post("/apis", json={"name": name, "upstream": name}).raise_for_status().json()
-        operation = {"get": {"responses": {"200": {"description": "ok"}}}}
+        operation = {"get": {"deprecated": True, "responses": {"200": {"description": "ok"}}}}
         document = {
             "openapi": "3.0.3",
             "info": {"title": name, "version": "1"},
@@ -332,15 +332,25 @@ def backends_at_runtime() -> None:
         }
         admin.post(f"/apis/{api['id']}/import-openapi", json=document).raise_for_status()
         seed.activate(admin, second, name, seed.allow(paths[kind], ["GET"], public=True), "Test of routes")
-    before = seen("bank-a-customer")
     ask = {kind: lambda p=path: http.get(GATEWAY + p, headers=BANK_A) for kind, path in paths.items()}
-    wait_until(
-        lambda: ask["good"]().status_code == 404 and seen("bank-a-customer") > before, what="new backend"
-    )
+
+    def both_gateways_send_it() -> bool:
+        # A gateway without the new policies also says 404, so count arrivals.
+        before = seen("bank-a-customer")
+        for _ in range(12):
+            ask["good"]()
+        return seen("bank-a-customer") - before >= 12
+
+    wait_until(both_gateways_send_it, what="new backend")
     # 404 would be the control plane's own answer.
     codes = [ask["inside"]().status_code for _ in range(8)]
     problems = [] if set(codes) == {503} else [f"got {set(codes)}"]
     report("Backend that points at our control plane", problems, "never connected; a real one is")
+    old = f"GET {paths['good']}"
+    wait_until(
+        lambda: ask["good"]() and alerts_about(admin, old, "deprecated_endpoint"), what="deprecation alert"
+    )
+    report("Use of a deprecated endpoint", [], "reported")
 
 
 def dry_run() -> None:
@@ -414,6 +424,137 @@ def gateways_agree() -> None:
     report("Both gateways report the same policies", [], f"bundle {nodes[0]['bundle_seq']}")
 
 
+def alerts_about(analyst: httpx.Client, who: str, rule: str | None = None) -> list[dict]:
+    params = {"entity_id": who} | ({"rule": rule} if rule else {})
+    return analyst.get("/alerts", params=params).raise_for_status().json()
+
+
+def risk_of(analyst: httpx.Client, who: str) -> int:
+    rows = analyst.get("/risk", params={"limit": 200}).raise_for_status().json()
+    return next((r["score"] for r in rows if r["entity_id"] == who), 0)
+
+
+def ask(path: str, headers: dict, method: str = "GET", **options) -> int:
+    return http.request(method, GATEWAY + path, headers=BANK_A | headers, **options).status_code
+
+
+PAYMENT = {"from_account": "acc-1002", "to_account": "acc-1001", "amount": 1}
+
+
+def detected(desk: dict[str, httpx.Client]) -> None:
+    """Each attacker is new, so every alert must come from this run."""
+    analyst, run = desk["bank-a"], uuid4().hex[:8]
+
+    def enumerate_accounts(me: dict) -> None:
+        for n in range(5):
+            ask(f"/api/v1/accounts/acc-9{n:03}", me)
+
+    def probe(me: dict) -> None:
+        for wrong in ({"amount": -1}, {"admin": True}):
+            ask("/api/v1/payments", me, "POST", json=PAYMENT | wrong)
+        ask("/api/v1/payments", me, "POST", content="{")
+        for path in ("/api/v1/accounts/acc-1002", "/api/v1/branches"):
+            ask(f"{path}?debug=1", me)
+
+    def hammer(me: dict) -> None:
+        with ThreadPoolExecutor(10) as pool:
+            list(pool.map(lambda _: ask("/api/v1/payments", me, "POST", json=PAYMENT), range(70)))
+
+    def other_functions(me: dict) -> None:
+        for _ in range(6):
+            ask("/api/v1/admin/users", me)
+
+    took, problems = [], []
+    attacks = {
+        "object_enumeration": (enumerate_accounts, 85),
+        "function_abuse": (other_functions, 70),
+        "rate_limit_abuse": (hammer, 40),
+        "schema_probing": (probe, 45),
+    }
+    for rule, (act, risk) in attacks.items():
+        for n in range(3):
+            who = f"{rule}-{n}-{run}"
+            act(identity("customer-200", sub=who))
+            began = time.monotonic()
+            wait_until(lambda w=who, r=rule: alerts_about(analyst, w, r), what=f"alert {rule}")
+            took.append(time.monotonic() - began)
+            act(identity("customer-200", sub=who))  # the attack goes on: still one alert
+            time.sleep(1)
+            if len(same := alerts_about(analyst, who, rule)) != 1:
+                problems.append(f"{len(same)} alerts for one {rule}")
+            if abs((got := risk_of(analyst, who)) - risk) > 5:
+                problems.append(f"{rule} gives risk {got}, expected {risk}")
+            if alerts_about(desk["bank-b"], who):
+                problems.append("bank B sees the alert")
+    slowest = max(took)
+    if slowest > 2:
+        problems.append(f"slowest alert took {slowest:.1f}s")
+    report("12 attackers raise one alert each", problems, f"slowest {slowest:.1f}s")
+
+    # What an anonymous attacker does counts against the address alone.
+    victim, problems = f"victim-{run}", []
+    real = identity("customer-200", sub=victim)
+    head, claims, signature = real["Authorization"].split(".")
+    forged = {"Authorization": f"{head}.{claims}.{signature[::-1]}"}
+
+    def found(rule: str) -> int:
+        rows = analyst.get("/alerts", params={"rule": rule}).raise_for_status().json()
+        return sum(a["event_count"] for a in rows)
+
+    before = {rule: found(rule) for rule in ("credential_attack", "endpoint_scan")}
+    codes = {ask("/api/v1/accounts/acc-1002", forged) for _ in range(30)}
+    codes |= {ask(f"/wp-admin/{n}", {}) for n in range(20)}
+    if codes != {401, 404}:
+        problems.append(f"answers {codes}")
+    for rule, count in before.items():
+        wait_until(lambda r=rule, n=count: found(r) > n, what=f"alert {rule}")
+    if alerts_about(analyst, victim) or risk_of(analyst, victim):
+        problems.append("the victim is blamed")
+    if ask("/api/v1/accounts/acc-1002", real) != 200:
+        problems.append("the victim is locked out")
+    report("Forged tokens in a customer's name, and a scan", problems, "address reported, not the customer")
+
+
+def false_alarms(desk: dict[str, httpx.Client]) -> None:
+    """Ordinary customers, each with the mistakes real clients make."""
+    run = uuid4().hex[:8]
+
+    def customer(n: int) -> str:
+        who = f"normal-{n}-{run}"
+        me = identity("customer-200", sub=who)
+        for i in range(20):
+            ask("/api/v1/accounts/acc-1002", me)
+            if i % 5 == 0:
+                ask("/api/v1/branches", me)
+        match n % 5:
+            case 0:  # an old bookmark to an account that is no longer shared
+                for _ in range(6):
+                    ask("/api/v1/accounts/acc-1001", me)
+            case 1:  # two typing mistakes
+                for account in ("acc-1020", "acc-1200"):
+                    ask(f"/api/v1/accounts/{account}", me)
+            case 2:  # an app that sends one wrong field every time
+                for _ in range(15):
+                    ask("/api/v1/accounts/acc-1002?lang=en", me)
+            case 3:  # a link meant for employees
+                for _ in range(3):
+                    ask("/api/v1/admin/users", me)
+            case 4:  # impatient
+                for _ in range(20):
+                    ask("/api/v1/payments", me, "POST", json=PAYMENT)
+        return who
+
+    with ThreadPoolExecutor(10) as pool:
+        people = list(pool.map(customer, range(50)))
+    marker = f"marker-{run}"  # once its alert is there, earlier ones had time to appear
+    for n in range(3):
+        ask(f"/api/v1/accounts/acc-9{n:03}", identity("customer-200", sub=marker))
+    wait_until(lambda: alerts_about(desk["bank-a"], marker), what="the marker's alert")
+    time.sleep(2)
+    blamed = [f"{a['rule']} for {p}" for p in people for a in alerts_about(desk["bank-a"], p)]
+    report("50 ordinary customers with mistakes", blamed, "no alert")
+
+
 def attack() -> None:
     desk = analysts()
     for s in scenarios["scenarios"]:
@@ -430,6 +571,8 @@ def attack() -> None:
     gateways_agree()
     abandoned_upload(desk)
     shared_rate_limit(desk)
+    detected(desk)
+    false_alarms(desk)
     no_unexplained_events(desk)
 
 
@@ -441,6 +584,7 @@ LABELS = {
     "routes": "route server down",
     "backend": "backend down",
     "processor": "processor down",
+    "detector": "detector down",
     "kafka": "kafka down",
 }
 
@@ -482,6 +626,13 @@ def events_arrive(run: str) -> None:
     problems = [] if len(rows) == DENIED else [f"{len(rows)} events for {DENIED} requests"]
     note = f"all {DENIED} exactly once, after {time.monotonic() - began:.0f}s"
     report("[events] blocked requests from the outage", problems, note)
+    rows = wait_until(lambda: alerts_about(analyst, f"outage-{run}"), 60, "alert from the outage")
+    time.sleep(2)
+    rows = alerts_about(analyst, f"outage-{run}")
+    problems = [] if len(rows) == 1 else [f"{len(rows)} alerts"]
+    if rows[0]["event_count"] != DENIED:
+        problems.append(f"{rows[0]['event_count']} events counted")
+    report("[events] the attack during the outage", problems, f"one alert, {rows[0]['rule']}")
 
 
 def degraded(case: str) -> None:
@@ -544,7 +695,7 @@ match sys.argv[1:]:
         attack()
     case ["degraded", "events-arrive", run]:
         events_arrive(run)
-    case ["degraded", ("processor" | "kafka") as which, run]:
+    case ["degraded", ("processor" | "detector" | "kafka") as which, run]:
         outage_requests(which, run)
     case ["degraded", which]:
         degraded(which)
