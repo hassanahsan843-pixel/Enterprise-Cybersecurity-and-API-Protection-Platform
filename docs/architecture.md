@@ -9,7 +9,8 @@ flowchart LR
   routes[Route server] -->|checked addresses| envoy
   cp --> routes
   gw <-->|shared counters| redis[(Redis)]
-  gw -->|event batches| pg[(PostgreSQL)]
+  gw -->|events| kafka[(Kafka)]
+  kafka --> proc[Processor] --> pg[(PostgreSQL)]
   gw -->|polls every 2 s| cp[Control plane, FastAPI]
   cp <--> pg
   admin([Administrator]) --> cp
@@ -21,6 +22,8 @@ flowchart LR
 | Gateway | Decides. Keeps policies in memory, so a decision needs only Redis | Trust a client header for tenant, address or backend |
 | Route server | Resolves backend names and gives Envoy only permitted addresses | Listen on the network |
 | Control plane | Tenants, APIs, specifications, policies, keys, events | Take part in live traffic |
+| Processor | Checks events and stores them | Decide about a request |
+| Kafka | Holds events until they are stored | Delay a request |
 | PostgreSQL | Stores everything; row-level security separates tenants | Rely on the application to filter |
 | Redis | Rate limit counters | Hold anything that must survive |
 
@@ -68,6 +71,7 @@ Every administrative change is written to an audit log in which each entry conta
 |---|---|---|
 | `edge` | Clients, Envoy | Port 18080 |
 | `core` | Envoy, gateway, route server, control plane, PostgreSQL, Redis, token issuer, Keycloak | Ports 18000 and 18081 |
+| `events` | Gateway, Kafka, processor | None |
 | `identity` | Keycloak and its database | None |
 | `lab` | Envoy, route server, backends, token issuer; no internet route | No |
 
@@ -76,7 +80,9 @@ Every administrative change is written to an audit log in which each entry conta
 | Stopped | Effect |
 |---|---|
 | Redis | Critical routes return 503. Others use half the limit, counted per replica |
-| Control plane, PostgreSQL | Enforcement continues, also after a gateway restart. Events wait in memory |
+| Control plane, PostgreSQL | Enforcement continues, also after a gateway restart. Events wait in Kafka |
+| Processor | Enforcement continues. Events wait in Kafka |
+| Kafka | Enforcement continues. Events about blocked requests go to disk, the others wait in memory ([ADR 0009](adr/0009-event-pipeline.md)) |
 | Gateway | Every request fails, public ones included |
 | Control plane, for over an hour | Critical routes return 503, because policies can no longer be confirmed. Others continue |
 | Route server | Known backends keep working. New ones, and changed addresses, wait |
@@ -100,4 +106,4 @@ The control plane checks a policy against the imported specifications before act
 - When a server's address is reused, requests can reach the wrong backend for a few seconds. Backends that check the assertion refuse them. TLS with verified names closes this in G7.
 - A dry run covers at most the latest 5,000 requests, and cannot repeat decisions that depend on a token or body.
 - Only OpenAPI 3.0 and JSON bodies up to 64 KB. Schemas using `allOf`, `anyOf` or `oneOf` keep undeclared fields unless they say `additionalProperties: false`.
-- Events waiting in memory are lost if a gateway crashes. Kafka comes in G3.
+- Events still in memory are lost if a gateway crashes, and events about allowed requests also if it restarts while Kafka is down.

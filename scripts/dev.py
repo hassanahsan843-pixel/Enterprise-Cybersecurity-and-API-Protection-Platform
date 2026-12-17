@@ -201,7 +201,7 @@ def down() -> None:
 def unit() -> None:
     """Go tests with a real Redis and Postgres, and the control plane tests."""
     env()
-    run("docker", "compose", "up", "-d", "--wait", "postgres", "redis")
+    run("docker", "compose", "up", "-d", "--wait", "postgres", "redis", "kafka")
     # Control plane tests first: they also prepare the test database.
     run("docker", "compose", "run", "--rm", "--build", "control-plane-tests")
     secret = dict(re.findall(r"^(\w+)=(.+)$", (ROOT / ".env").read_text(encoding="utf-8"), re.MULTILINE))
@@ -210,8 +210,12 @@ def unit() -> None:
     os.environ["TEST_EVENTS_URL"] = (
         f"postgres://aegis_ingest:{secret['AEGIS_INGEST_PASSWORD']}@postgres/aegis_test"
     )
+    for user in ("ADMIN", "GATEWAY", "PROCESSOR"):
+        os.environ[f"TEST_KAFKA_{user}"] = secret[f"AEGIS_KAFKA_{user}_PASSWORD"]
     run(
-        "docker", "run", "--rm", "--network", "aegis_core", "-v", f"{ROOT / 'gateway'}:/src", "-w", "/src",
+        "docker", "run", "--rm", "--network", "aegis_core", "--network", "aegis_events",
+        "-e", "TEST_KAFKA_ADDR=kafka:9092", "-e", "TEST_KAFKA_ADMIN", "-e", "TEST_KAFKA_GATEWAY",
+        "-e", "TEST_KAFKA_PROCESSOR", "-v", f"{ROOT / 'gateway'}:/src", "-w", "/src",
         "-v", "aegis-gocache:/go", "-e", "GOCACHE=/go/cache", "-e", "TEST_REDIS_ADDR=redis:6379",
         "-e", "TEST_REDIS_PASSWORD", "-e", "TEST_EVENTS_URL", GO,
         "sh", "-c", "go mod tidy -diff && go vet ./... && go test ./...",
@@ -241,6 +245,7 @@ def attack() -> None:
     simulate("degraded", "backend")
     simulate("degraded", "routes")
     run("docker", "compose", "start", "bank-b-customer", "routes")
+    events_outage(simulate)
     run("docker", "compose", "stop", "redis")
     simulate("degraded", "redis")
     run("docker", "compose", "start", "redis")
@@ -260,6 +265,30 @@ def attack() -> None:
     simulate("degraded", "gateway")
     run("docker", "compose", "up", "-d", "--wait")
     simulate("degraded", "recovered")
+
+
+def events_outage(simulate) -> None:
+    """Stop the event pipeline in two places. Nothing important may be lost."""
+    for stopped in ("processor", "kafka"):
+        run_id = token_hex(4)
+        run("docker", "compose", "stop", stopped)
+        simulate("degraded", stopped, run_id)
+        if stopped == "kafka":
+            # Their events are on disk now, and must survive this too.
+            run("docker", "compose", "restart", "--no-deps", "gateway")
+            run("docker", "compose", "up", "-d", "--no-deps", "--wait", "gateway")
+        run("docker", "compose", "start", stopped)
+        simulate("degraded", "events-arrive", run_id)
+
+
+def dlq() -> None:
+    """List events that could not be processed. `dlq-replay` sends them through again."""
+    run("docker", "compose", "run", "--rm", "--no-deps", "topics", "dlq")
+
+
+def dlq_replay() -> None:
+    """Send the events listed by `dlq` through the pipeline again, once the cause is fixed."""
+    run("docker", "compose", "run", "--rm", "--no-deps", "topics", "dlq", "replay")
 
 
 def load() -> None:
@@ -295,11 +324,13 @@ STEPS = (
     experiments,
     unit,
     attack,
+    dlq,
+    dlq_replay,
     load,
     e2e,
     check,
 )
-COMMANDS = {f.__name__: f for f in STEPS}
+COMMANDS = {f.__name__.replace("_", "-"): f for f in STEPS}
 
 if __name__ == "__main__":
     if len(sys.argv) != 2 or sys.argv[1] not in COMMANDS:

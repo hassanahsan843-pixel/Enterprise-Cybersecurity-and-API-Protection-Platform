@@ -19,7 +19,6 @@ import (
 
 	accesslogv3 "github.com/envoyproxy/go-control-plane/envoy/service/accesslog/v3"
 	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/redis/go-redis/v9"
 	"golang.org/x/time/rate"
@@ -30,13 +29,15 @@ import (
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/engine"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/events"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/owners"
+	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/pipeline"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/proxy"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/ratelimit"
 )
 
 const (
-	grpcAddr  = ":9000"
-	adminAddr = ":9002"
+	grpcAddr      = ":9000"
+	adminAddr     = ":9002"
+	processorAddr = ":9003"
 )
 
 func main() {
@@ -45,8 +46,18 @@ func main() {
 	case "":
 	case "routes":
 		start = runRoutes
+	case "processor":
+		start = runProcessor
+	case "topics":
+		start = pipeline.Prepare
+	case "dlq":
+		start = pipeline.ShowDead
+	case "dlq replay":
+		start = pipeline.ReplayDead
 	case "healthcheck":
-		os.Exit(healthcheck())
+		os.Exit(healthcheck(adminAddr, "/readyz"))
+	case "healthcheck processor":
+		os.Exit(healthcheck(processorAddr, "/readyz"))
 	case "healthcheck routes":
 		os.Exit(routesHealthcheck())
 	default:
@@ -60,9 +71,9 @@ func main() {
 	}
 }
 
-func healthcheck() int {
+func healthcheck(address, path string) int {
 	c := http.Client{Timeout: time.Second}
-	resp, err := c.Get("http://127.0.0.1" + adminAddr + "/readyz")
+	resp, err := c.Get("http://127.0.0.1" + address + path)
 	if err != nil || resp.StatusCode != http.StatusOK {
 		return 1
 	}
@@ -113,12 +124,12 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	pool, err := pgxpool.New(ctx, os.Getenv("AEGIS_EVENTS_URL")) // connects lazily
+	broker, err := pipeline.Connect("gateway") // connects lazily
 	if err != nil {
 		return err
 	}
-	defer pool.Close()
-	sink := events.NewPostgres(pool)
+	defer broker.Close()
+	sink := events.NewQueue(pipeline.Sender{Client: broker}, env("AEGIS_SPOOL_DIR", "/data/spool"))
 
 	rdb := redis.NewClient(&redis.Options{
 		Addr: env("AEGIS_REDIS_ADDR", "redis:6379"), Password: os.Getenv("AEGIS_REDIS_PASSWORD"),

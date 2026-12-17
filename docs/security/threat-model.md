@@ -39,11 +39,13 @@ Anonymous internet client; authenticated customer; malicious or careless tenant 
 | T21 | Tampering | Compromised dependency, image or CI action | Pinning, scanning, minimal permissions | Partly in place; signing G7 |
 | T22 | Elevation | Prompt injection into the Copilot | Read-only, tenant-scoped, no actions | Planned (G6) |
 | T23 | Elevation | Scanner aimed at third parties | Ownership proof, network allowlist | Planned (G4) |
-| T24 | Denial | One event the database refuses blocks all later events | Split the batch, drop only that event, count it | Proven |
+| T24 | Denial | One event that cannot be stored blocks all later events | Split the batch and move that event to a dead letter topic | Proven |
 | T25 | Elevation | A broken policy freezes credential revocations | Identities update even when policies do not compile | Proven |
 | T26 | Disclosure | A tenant registers another tenant's backend | Backends belong to one tenant, by foreign key | Proven |
 | T27 | Disclosure | A reused address sends requests to the wrong backend | Addresses refreshed within seconds; assertion names the backend | Reduced; TLS with verified names planned (G7) |
 | T28 | Disclosure | Replies expose internal fields | Fields removed or masked; unreadable replies refused | Proven |
+| T29 | Tampering | Someone on the internal network forges or reads events | Separate network, one password and minimal rights per client | Rights proven; traffic is not encrypted until G7 |
+| T30 | Repudiation | An attacker causes an outage to hide events | Events about blocked requests go to disk, with a size limit; losses are counted | Proven for Kafka and processor outages |
 
 ## Accepted limits
 

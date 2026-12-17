@@ -1,4 +1,4 @@
-"""Usage: python -m lab.attack_simulator seed | attack | degraded <case>"""
+"""Usage: python -m lab.attack_simulator seed | attack | degraded <case> [<run>]"""
 
 import hashlib
 import os
@@ -440,7 +440,48 @@ LABELS = {
     "gateway": "gateway down",
     "routes": "route server down",
     "backend": "backend down",
+    "processor": "processor down",
+    "kafka": "kafka down",
 }
+
+
+DENIED = 60
+
+
+def outage_requests(case: str, run: str) -> None:
+    """Enforcement must not notice that its events have nowhere to go."""
+    me = BANK_A | identity("customer-200", sub=f"outage-{run}")
+
+    def read(account: str) -> tuple[int, float]:
+        began = time.monotonic()
+        code = httpx.get(f"{GATEWAY}/api/v1/accounts/{account}", headers=me, timeout=10).status_code
+        return code, time.monotonic() - began
+
+    denied = [read("acc-1001") for _ in range(DENIED)]
+    allowed = [read("acc-1002") for _ in range(10)]
+    problems = (
+        [] if {c for c, _ in denied} == {403} and {c for c, _ in allowed} == {200} else ["wrong answers"]
+    )
+    slowest = max(t for _, t in denied + allowed)
+    if slowest > 0.5:
+        problems.append(f"slowest took {slowest:.2f}s")
+    report(f"[{LABELS[case]}] requests are decided as usual", problems, f"slowest {slowest * 1000:.0f} ms")
+    time.sleep(4)  # longer than the gateway waits for the broker
+
+
+def events_arrive(run: str) -> None:
+    analyst = operator("bank-a-analyst")
+    params = {"principal_id": f"outage-{run}", "action": "BLOCKED", "limit": 200}
+
+    def found():
+        rows = analyst.get("/events", params=params).raise_for_status().json()
+        return rows if len(rows) >= DENIED else None
+
+    began = time.monotonic()
+    rows = wait_until(found, seconds=60, what=f"{DENIED} events from the outage")
+    problems = [] if len(rows) == DENIED else [f"{len(rows)} events for {DENIED} requests"]
+    note = f"all {DENIED} exactly once, after {time.monotonic() - began:.0f}s"
+    report("[events] blocked requests from the outage", problems, note)
 
 
 def degraded(case: str) -> None:
@@ -501,6 +542,10 @@ match sys.argv[1:]:
         seed.main()
     case ["attack"]:
         attack()
+    case ["degraded", "events-arrive", run]:
+        events_arrive(run)
+    case ["degraded", ("processor" | "kafka") as which, run]:
+        outage_requests(which, run)
     case ["degraded", which]:
         degraded(which)
     case _:

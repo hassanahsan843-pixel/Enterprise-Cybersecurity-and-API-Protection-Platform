@@ -9,7 +9,7 @@ An inline security platform for APIs. It sits between clients and backend servic
 | G0 | Foundation and risk experiments | Complete |
 | G1 | Core gateway | Complete |
 | G2 | Identity, tenancy and policies | Complete |
-| G3 | Threat detection | |
+| G3 | Threat detection | Event pipeline complete; detection next |
 | G4 | Vulnerability assessment | |
 | G5 | Machine learning | |
 | G6 | SOC dashboard | |
@@ -27,7 +27,7 @@ uv run --no-project scripts/dev.py up
 uv run --no-project scripts/dev.py attack
 ```
 
-`up` starts the platform and registers two fictional banks. `attack` sends every attack twice, straight to the vulnerable bank and through the gateway, then repeats the checks with Redis, the control plane, a backend and the gateway stopped. Results measured so far are in [testing](docs/testing.md).
+`up` starts the platform and registers two fictional banks. `attack` sends every attack twice, straight to the vulnerable bank and through the gateway, then repeats the checks with Redis, Kafka, the control plane, a backend and the gateway stopped. Results measured so far are in [testing](docs/testing.md).
 
 | Address | Service |
 |---|---|

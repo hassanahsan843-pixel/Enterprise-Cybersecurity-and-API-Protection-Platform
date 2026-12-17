@@ -43,6 +43,12 @@ A logout at Keycloak ended our session within 0.6 seconds. Session expiry, CSRF 
 
 Both gateways refused a revoked token, then all tokens of a user, within 1.8 seconds. The limit in the test is 6 seconds.
 
+## Events
+
+With the processor or Kafka stopped, 60 blocked requests were sent each time. Decisions were as quick as usual, and after the restart all 60 events arrived exactly once. With Kafka down, the gateways were also restarted in between, so their events had to survive on disk.
+
+Tests with a real Kafka also cover duplicates, junk, data the database refuses, replay, and the rights of each user.
+
 ## Load
 
 The table was measured for G1. Single later runs at 200 requests per second, p50 / p95 through the gateway:
@@ -52,6 +58,7 @@ The table was measured for G1. Single later runs at 200 requests per second, p50
 | G2a, signed assertion | 2.7 / 4.4 ms |
 | G2b, login | 3.0 / 5.0 ms |
 | G2c, policy engine and reply inspection | 3.8 / 6.4 ms |
+| G3a, events through Kafka | 3.8 / 6.7 ms |
 
 One laptop runs the clients, gateway, database and backend together, so these numbers show overhead, **not capacity**. Each rate ran for 30 seconds, once.
 
@@ -73,4 +80,5 @@ Up to 500 requests per second the gateway adds about 2 ms at the median and 3 ms
 | Attack test | Masked replies became a 500, because `content-length` still described the original | The gateway sends the new length |
 | Attack test | After an upgrade, Envoy used old addresses that now belonged to another bank | Envoy reconnects to the route server within about a second; the rest is a [known limit](architecture.md#known-limits) |
 | Attack test | A reply too large to inspect was refused but recorded as allowed | Recorded as `RESPONSE_TOO_LARGE` or `RESPONSE_INCOMPLETE` |
+| Attack test | The processor rejected events about broken HTTP framing, whose fields are empty | Fixed, and the event recovered from the dead letter topic |
 | Review | An abandoned upload was recorded as allowed | Recorded as `BODY_INCOMPLETE` |
