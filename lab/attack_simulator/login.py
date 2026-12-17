@@ -1,0 +1,105 @@
+"""Logs fictional operators in through Keycloak's real pages, as a browser does."""
+
+import hmac
+import html
+import os
+import re
+import time
+from functools import cache
+from urllib.parse import parse_qsl, urlencode, urlsplit
+
+import httpx
+
+CONTROL = "http://control-plane:8000/api/v1"
+PROVIDER = "http://keycloak:8080"
+# Addresses on the developer's machine, and the same services from in here.
+INSIDE = {"http://127.0.0.1:18000": "http://control-plane:8000", "http://127.0.0.1:18081": PROVIDER}
+
+
+last_step: dict[str, int] = {}
+
+
+def one_time_code(user: str) -> str:
+    """RFC 6238, as an authenticator app computes it. Each code works once, so
+    this takes the next unused one. Keycloak accepts one step ahead."""
+    step = max(int(time.time()) // 30, last_step.get(user, 0) + 1)
+    while step > int(time.time()) // 30 + 1:
+        time.sleep(1)
+    last_step[user] = step
+    digest = hmac.digest(os.environ["AEGIS_LAB_OTP_SECRET"].encode(), step.to_bytes(8), "sha1")
+    start = digest[-1] & 15
+    return f"{(int.from_bytes(digest[start : start + 4]) & 0x7FFFFFFF) % 1_000_000:06d}"
+
+
+class Browser:
+    def __init__(self) -> None:
+        self.http = httpx.Client(timeout=15)
+
+    def _send(self, method: str, url: str, **options) -> httpx.Response:
+        for outside, inside in INSIDE.items():
+            url = url.replace(outside, inside, 1) if url.startswith(outside) else url
+        reply = self.http.request(method, url, **options)
+        for cookie in self.http.cookies.jar:
+            cookie.secure = False  # browsers treat 127.0.0.1 as secure; this one has another name for it
+        return reply
+
+    def open(self, url: str) -> httpx.Response:
+        reply = self._send("GET", url)
+        while reply.is_redirect:
+            reply = self._send("GET", str(reply.url.join(reply.headers["location"])))
+        return reply
+
+    def start(self, **change) -> httpx.Response:
+        """Open the login page, optionally with changed parameters."""
+        address = self._send("GET", f"{CONTROL}/auth/login").headers["location"]
+        query = dict(parse_qsl(urlsplit(address).query)) | change
+        query = urlencode({k: v for k, v in query.items() if v is not None})
+        return self._send("GET", f"{address.partition('?')[0]}?{query}")
+
+    def sign_in(self, user: str, code: str | None = None) -> str | None:
+        """Fill in both forms. Return the callback address, or None if refused."""
+        page = self.start()
+        form = {"username": user, "password": os.environ["AEGIS_LAB_PASSWORD"]}
+        page = self._submit(page, form)
+        # An earlier run may have used the first codes, hence three attempts.
+        for _ in range(1 if code else 3):
+            if page.is_redirect or 'name="otp"' not in page.text:
+                break
+            page = self._submit(page, {"otp": code or one_time_code(user)})
+            if not page.is_redirect:
+                time.sleep(1.2)  # faster failures look like an attack to Keycloak
+        target = page.headers.get("location", "")
+        return target if "/auth/callback?" in target and "code=" in target else None
+
+    def _submit(self, page: httpx.Response, form: dict) -> httpx.Response:
+        action = re.search(r'<form[^>]*\saction="([^"]+)"', page.text)
+        if not action:
+            raise SystemExit(f"no login form on {page.url.path} ({page.status_code})")
+        return self._send("POST", html.unescape(action[1]), data=form)
+
+    def log_in(self, user: str) -> httpx.Response:
+        callback = self.sign_in(user)
+        if not callback:
+            raise SystemExit(f"{user} could not log in")
+        return self.open(callback)
+
+
+@cache
+def operator(user: str) -> httpx.Client:
+    """A control plane client, logged in as one of the lab's operators."""
+    browser = Browser()
+    me = browser.log_in(user).raise_for_status().json()
+    session = {"aegis_session": browser.http.cookies["aegis_session"]}
+    headers = {"X-CSRF-Token": me["csrf_token"]}
+    return httpx.Client(base_url=CONTROL, timeout=10, cookies=session, headers=headers)
+
+
+def end_everywhere(user: str) -> None:
+    """Log a user out at the provider, as its administrator."""
+    form = {"client_id": "admin-cli", "grant_type": "password", "username": "admin"}
+    form["password"] = os.environ["KEYCLOAK_ADMIN_PASSWORD"]
+    with httpx.Client(base_url=PROVIDER, timeout=15) as c:
+        token = c.post("/realms/master/protocol/openid-connect/token", data=form).raise_for_status().json()
+        c.headers["Authorization"] = f"Bearer {token['access_token']}"
+        users = c.get("/admin/realms/aegis/users", params={"username": user, "exact": True}).json()
+        c.post(f"/admin/realms/aegis/users/{users[0]['id']}/logout").raise_for_status()

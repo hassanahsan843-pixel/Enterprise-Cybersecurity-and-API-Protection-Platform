@@ -39,8 +39,9 @@ async def test_database_enforces_two_people(admin, tenant):
     """The same rules with the application out of the way."""
     policy = await propose(admin, ALLOW)
     version = policy["proposed"]
+    author = version["created_by"]
     row = {"tenant_id": UUID(tenant), "version_id": UUID(version["id"]), "content_hash": version["content_hash"],
-           "author": "operator", "approver": "operator", "decision": "approved"}  # fmt: skip
+           "author": author, "approver": author, "decision": "approved"}  # fmt: skip
     bad = {
         "own change": row,
         "another author named": {**row, "author": "someone"},

@@ -71,6 +71,18 @@ revocations = _t(
     "token_revocations", _id(), _c("tenant_id", Uuid), _c("kind"), _c("value"), _c("reason"),
     _ts("revoked_at"), _ts("expires_at"), _c("created_by"),
 )  # fmt: skip
+members = _t(
+    "operator_members", _id(), _c("tenant_id", Uuid), _c("email"), _c("subject"), _c("role"),
+    _c("created_by"), _ts("created_at"),
+)  # fmt: skip
+sessions = _t(
+    "operator_sessions", _c("id_hash"), _c("member_id", Uuid), _c("idp_session"), _c("csrf"),
+    _c("refresh_token"), _ts("auth_time"), _ts("created_at"), _ts("last_seen"), _ts("refreshed_at"),
+)  # fmt: skip
+overrides = _t(
+    "policy_overrides", _id(), _c("tenant_id", Uuid), _c("policy_id", Uuid), _c("version_id", Uuid),
+    _c("reason"), _c("created_by"), _ts("created_at"), _ts("expires_at"), _ts("ended_at"),
+)  # fmt: skip
 gateway_nodes = _t(
     "gateway_nodes", _c("node_id"), _c("bundle_seq", BigInteger), Column("last_seen", TIMESTAMP(timezone=True))
 )  # fmt: skip

@@ -4,6 +4,7 @@ import ipaddress
 import re
 from datetime import datetime
 from typing import Annotated, Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, RootModel, field_validator, model_validator
 
@@ -148,3 +149,27 @@ class RevocationIn(Strict):
     kind: Literal["token", "session", "subject"]
     value: Annotated[str, Field(min_length=1, max_length=256)]
     reason: Reason
+
+
+class OverrideIn(Strict):
+    minutes: int = Field(ge=5, le=240)
+    reason: Annotated[str, Field(min_length=10, max_length=500)]
+
+
+Email = Annotated[str, Field(pattern=r"^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$", max_length=254)]
+
+
+class AnalystIn(Strict):
+    email: Email
+
+
+class MemberIn(Strict):
+    email: Email
+    role: Literal["super_admin", "security_admin", "security_analyst"]
+    tenant_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def tenant_matches_role(self):
+        if (self.role == "super_admin") != (self.tenant_id is None):
+            raise ValueError("every role except super_admin belongs to a tenant")
+        return self

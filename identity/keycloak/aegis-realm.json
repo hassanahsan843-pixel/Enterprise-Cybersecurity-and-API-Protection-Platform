@@ -1,0 +1,298 @@
+{
+  "realm": "aegis",
+  "enabled": true,
+  "displayName": "Aegis operators",
+  "sslRequired": "external",
+  "registrationAllowed": false,
+  "resetPasswordAllowed": false,
+  "rememberMe": false,
+  "editUsernameAllowed": false,
+  "verifyEmail": true,
+  "bruteForceProtected": true,
+  "failureFactor": 5,
+  "waitIncrementSeconds": 30,
+  "maxFailureWaitSeconds": 300,
+  "passwordPolicy": "length(14) and notUsername and notEmail",
+  "otpPolicyType": "totp",
+  "otpPolicyAlgorithm": "HmacSHA1",
+  "otpPolicyDigits": 6,
+  "otpPolicyPeriod": 30,
+  "otpPolicyLookAheadWindow": 1,
+  "otpPolicyCodeReusable": false,
+  "accessTokenLifespan": 300,
+  "ssoSessionIdleTimeout": 1800,
+  "ssoSessionMaxLifespan": 28800,
+  "revokeRefreshToken": true,
+  "refreshTokenMaxReuse": 0,
+  "eventsEnabled": true,
+  "adminEventsEnabled": true,
+  "adminEventsDetailsEnabled": false,
+  "browserFlow": "operator login",
+  "directGrantFlow": "direct grant",
+  "authenticationFlows": [
+    {
+      "alias": "operator login",
+      "description": "Password and one-time code, every time",
+      "providerId": "basic-flow",
+      "topLevel": true,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "authenticator": "auth-username-password-form",
+          "authenticatorConfig": "reports pwd",
+          "requirement": "REQUIRED",
+          "priority": 10,
+          "autheticatorFlow": false
+        },
+        {
+          "authenticator": "auth-otp-form",
+          "authenticatorConfig": "reports otp",
+          "requirement": "REQUIRED",
+          "priority": 20,
+          "autheticatorFlow": false
+        }
+      ]
+    }
+  ],
+  "authenticatorConfig": [
+    {
+      "alias": "reports pwd",
+      "config": {
+        "default.reference.value": "pwd",
+        "default.reference.maxAge": "28800"
+      }
+    },
+    {
+      "alias": "reports otp",
+      "config": {
+        "default.reference.value": "otp",
+        "default.reference.maxAge": "28800"
+      }
+    }
+  ],
+  "clients": [
+    {
+      "clientId": "aegis-console",
+      "name": "Aegis control plane",
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "${AEGIS_OIDC_CLIENT_SECRET}",
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "fullScopeAllowed": false,
+      "redirectUris": [
+        "${AEGIS_PUBLIC_URL}/api/v1/auth/callback"
+      ],
+      "webOrigins": [],
+      "defaultClientScopes": [
+        "basic",
+        "email",
+        "acr"
+      ],
+      "optionalClientScopes": [],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "backchannel.logout.url": "http://control-plane:8000/api/v1/auth/backchannel-logout",
+        "backchannel.logout.session.required": "true"
+      },
+      "protocolMappers": [
+        {
+          "name": "amr",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-amr-mapper",
+          "config": {
+            "id.token.claim": "true",
+            "access.token.claim": "false"
+          }
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "username": "platform-admin",
+      "email": "platform-admin@aegis.test",
+      "emailVerified": true,
+      "enabled": true,
+      "firstName": "platform-admin",
+      "lastName": "Lab",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${AEGIS_LAB_PASSWORD}"
+        },
+        {
+          "type": "otp",
+          "userLabel": "lab",
+          "secretData": "{\"value\":\"${AEGIS_LAB_OTP_SECRET}\"}",
+          "credentialData": "{\"subType\":\"totp\",\"digits\":6,\"period\":30,\"algorithm\":\"HmacSHA1\",\"counter\":0}"
+        }
+      ]
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000002",
+      "username": "bank-a-admin",
+      "email": "bank-a-admin@aegis.test",
+      "emailVerified": true,
+      "enabled": true,
+      "firstName": "bank-a-admin",
+      "lastName": "Lab",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${AEGIS_LAB_PASSWORD}"
+        },
+        {
+          "type": "otp",
+          "userLabel": "lab",
+          "secretData": "{\"value\":\"${AEGIS_LAB_OTP_SECRET}\"}",
+          "credentialData": "{\"subType\":\"totp\",\"digits\":6,\"period\":30,\"algorithm\":\"HmacSHA1\",\"counter\":0}"
+        }
+      ]
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000003",
+      "username": "bank-a-reviewer",
+      "email": "bank-a-reviewer@aegis.test",
+      "emailVerified": true,
+      "enabled": true,
+      "firstName": "bank-a-reviewer",
+      "lastName": "Lab",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${AEGIS_LAB_PASSWORD}"
+        },
+        {
+          "type": "otp",
+          "userLabel": "lab",
+          "secretData": "{\"value\":\"${AEGIS_LAB_OTP_SECRET}\"}",
+          "credentialData": "{\"subType\":\"totp\",\"digits\":6,\"period\":30,\"algorithm\":\"HmacSHA1\",\"counter\":0}"
+        }
+      ]
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000004",
+      "username": "bank-a-analyst",
+      "email": "bank-a-analyst@aegis.test",
+      "emailVerified": true,
+      "enabled": true,
+      "firstName": "bank-a-analyst",
+      "lastName": "Lab",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${AEGIS_LAB_PASSWORD}"
+        },
+        {
+          "type": "otp",
+          "userLabel": "lab",
+          "secretData": "{\"value\":\"${AEGIS_LAB_OTP_SECRET}\"}",
+          "credentialData": "{\"subType\":\"totp\",\"digits\":6,\"period\":30,\"algorithm\":\"HmacSHA1\",\"counter\":0}"
+        }
+      ]
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000005",
+      "username": "bank-b-admin",
+      "email": "bank-b-admin@aegis.test",
+      "emailVerified": true,
+      "enabled": true,
+      "firstName": "bank-b-admin",
+      "lastName": "Lab",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${AEGIS_LAB_PASSWORD}"
+        },
+        {
+          "type": "otp",
+          "userLabel": "lab",
+          "secretData": "{\"value\":\"${AEGIS_LAB_OTP_SECRET}\"}",
+          "credentialData": "{\"subType\":\"totp\",\"digits\":6,\"period\":30,\"algorithm\":\"HmacSHA1\",\"counter\":0}"
+        }
+      ]
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000006",
+      "username": "bank-b-reviewer",
+      "email": "bank-b-reviewer@aegis.test",
+      "emailVerified": true,
+      "enabled": true,
+      "firstName": "bank-b-reviewer",
+      "lastName": "Lab",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${AEGIS_LAB_PASSWORD}"
+        },
+        {
+          "type": "otp",
+          "userLabel": "lab",
+          "secretData": "{\"value\":\"${AEGIS_LAB_OTP_SECRET}\"}",
+          "credentialData": "{\"subType\":\"totp\",\"digits\":6,\"period\":30,\"algorithm\":\"HmacSHA1\",\"counter\":0}"
+        }
+      ]
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000007",
+      "username": "bank-b-analyst",
+      "email": "bank-b-analyst@aegis.test",
+      "emailVerified": true,
+      "enabled": true,
+      "firstName": "bank-b-analyst",
+      "lastName": "Lab",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${AEGIS_LAB_PASSWORD}"
+        },
+        {
+          "type": "otp",
+          "userLabel": "lab",
+          "secretData": "{\"value\":\"${AEGIS_LAB_OTP_SECRET}\"}",
+          "credentialData": "{\"subType\":\"totp\",\"digits\":6,\"period\":30,\"algorithm\":\"HmacSHA1\",\"counter\":0}"
+        }
+      ]
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000008",
+      "username": "stranger",
+      "email": "stranger@aegis.test",
+      "emailVerified": true,
+      "enabled": true,
+      "firstName": "stranger",
+      "lastName": "Lab",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${AEGIS_LAB_PASSWORD}"
+        },
+        {
+          "type": "otp",
+          "userLabel": "lab",
+          "secretData": "{\"value\":\"${AEGIS_LAB_OTP_SECRET}\"}",
+          "credentialData": "{\"subType\":\"totp\",\"digits\":6,\"period\":30,\"algorithm\":\"HmacSHA1\",\"counter\":0}"
+        }
+      ]
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000009",
+      "username": "newcomer",
+      "email": "newcomer@aegis.test",
+      "emailVerified": true,
+      "enabled": true,
+      "firstName": "newcomer",
+      "lastName": "Lab",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${AEGIS_LAB_PASSWORD}"
+        }
+      ]
+    }
+  ]
+}

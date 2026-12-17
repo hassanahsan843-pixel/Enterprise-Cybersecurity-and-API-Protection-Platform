@@ -692,14 +692,15 @@ Each generation ends with a tagged release, updated documents and a demo script.
 
 ### G2: Identity and policies
 
-Delivered in two parts, because together they are too large to review:
+Delivered in three parts, because together they are too large to review:
 
 | Part | Items below | State |
 |---|---|---|
 | G2a | 6 (without dry run), 7, 8, 10, and the signed backend assertion | Complete |
-| G2b | 1–5, 9, policy dry run, break-glass action | Next |
+| G2b | 1–4 and the break-glass action | Complete |
+| G2c | 5, 9 and policy dry run | Next |
 
-Revocations travel in the signed bundle instead of Redis; see [ADR 0006](adr/0006-signed-policy-bundles.md).
+Revocations travel in the signed bundle instead of Redis; see [ADR 0006](adr/0006-signed-policy-bundles.md). Roles and tenants live in our database instead of Keycloak; see [ADR 0007](adr/0007-operator-login.md).
 
 **Build**
 1. Keycloak with realm configuration in code; two realms; clients with PKCE and exact redirect URIs.

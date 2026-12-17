@@ -171,7 +171,7 @@ async def test_secrets_are_shown_once_and_changes_are_audited(admin):
     assert made["key"].startswith("aegis_live_") and len(made["key"].split("_")) == 4
     listed = (await admin.get(f"{B}/credentials")).text
     log = (await admin.get(f"{B}/audit-logs")).json()
-    assert log[0]["action"] == "credential.create" and log[0]["actor"] == "operator"
+    assert log[0]["action"] == "credential.create" and log[0]["actor"].startswith("security_admin.operator")
     for text in (listed, json.dumps(log)):
         assert made["key"] not in text and "secret_hash" not in text
 

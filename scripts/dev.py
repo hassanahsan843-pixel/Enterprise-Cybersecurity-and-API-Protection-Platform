@@ -6,6 +6,7 @@ Runs the same checks locally and in CI. Go and the scanners run in pinned
 containers, so nothing unsigned has to run on the host (see ADR 0005).
 """
 
+import hmac
 import os
 import re
 import shutil
@@ -181,6 +182,16 @@ def up() -> None:
     run("docker", "compose", "run", "--rm", "simulator", "seed")
 
 
+def code() -> None:
+    """Print the lab operators' current one-time code. The password is AEGIS_LAB_PASSWORD in .env."""
+    secret = re.search(
+        r"^AEGIS_LAB_OTP_SECRET=(.+)$", (ROOT / ".env").read_text(encoding="utf-8"), re.MULTILINE
+    )
+    digest = hmac.digest(secret[1].encode(), (int(time.time()) // 30).to_bytes(8), "sha1")
+    start = digest[-1] & 15
+    print(f"{(int.from_bytes(digest[start : start + 4]) & 0x7FFFFFFF) % 1_000_000:06d}")
+
+
 def down() -> None:
     """Stop the platform and delete its data."""
     env()
@@ -221,9 +232,9 @@ def attack() -> None:
         text=True,
     ).stdout
     published = set(re.findall(r"(\S+):(\d+)->", exposed))
-    if published != {("127.0.0.1", "18000"), ("127.0.0.1", "18080")}:
+    if published != {("127.0.0.1", port) for port in ("18000", "18080", "18081")}:
         sys.exit(f"attack: unexpected published ports {published}")
-    print("PASS  only the edge and the control plane are published, on 127.0.0.1", flush=True)
+    print("PASS  only the edge, the control plane and the login are published, on 127.0.0.1", flush=True)
     simulate("attack")
     run("docker", "compose", "run", "--rm", "--no-deps", "outsider")
     run("docker", "compose", "stop", "redis")
@@ -266,7 +277,24 @@ def check() -> None:
         step()
 
 
-STEPS = (setup, env, up, down, guard, lint, secrets, sast, deps, experiments, unit, attack, load, e2e, check)
+STEPS = (
+    setup,
+    env,
+    up,
+    code,
+    down,
+    guard,
+    lint,
+    secrets,
+    sast,
+    deps,
+    experiments,
+    unit,
+    attack,
+    load,
+    e2e,
+    check,
+)
 COMMANDS = {f.__name__: f for f in STEPS}
 
 if __name__ == "__main__":

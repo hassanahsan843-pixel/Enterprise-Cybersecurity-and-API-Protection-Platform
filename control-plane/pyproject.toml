@@ -3,8 +3,19 @@ name = "aegis-control-plane"
 version = "0.1.0"
 requires-python = ">=3.13,<3.14"
 dependencies = [
-  "alembic", "asyncpg", "cryptography", "fastapi", "httpx", "openapi-spec-validator",
-  "psycopg[binary]", "pydantic>=2", "pyjwt", "pyyaml", "sqlalchemy[asyncio]>=2", "uvicorn",
+  "alembic",
+  "asyncpg",
+  "cryptography",
+  "fastapi",
+  "httpx",
+  "openapi-spec-validator",
+  "psycopg[binary]",
+  "pydantic>=2",
+  "pyjwt",
+  "python-multipart>=0.0.36",
+  "pyyaml",
+  "sqlalchemy[asyncio]>=2",
+  "uvicorn",
 ]
 
 [dependency-groups]

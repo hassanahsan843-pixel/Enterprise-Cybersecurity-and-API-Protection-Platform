@@ -14,6 +14,7 @@ from sqlalchemy.dialects.postgresql import distinct_on, insert
 
 from app.config import settings
 from app.db import platform_tx
+from app.in_force import IN_FORCE
 from app.tables import (
     apis,
     credentials,
@@ -25,7 +26,6 @@ from app.tables import (
     tenant_hosts,
     tenant_issuers,
     tenants,
-    versions,
 )
 
 router = APIRouter()
@@ -66,12 +66,6 @@ async def build() -> dict:
             recent = (
                 select(revocations).where(revocations.c.expires_at > func.now()).order_by(revocations.c.id)
             )
-            in_force = (
-                select(policies.c.id, policies.c.name, versions.c.definition)
-                .join(versions, versions.c.id == policies.c.active_version)
-                .where(versions.c.enabled)
-                .order_by(policies.c.id)
-            )
             out.append({
                 "id": str(t["id"]), "slug": t["slug"], "hosts": [h["host"] for h in hosts],
                 "issuers": [{k: i[k] for k in ("issuer", "audience", "jwks_url")} for i in issuers],
@@ -82,7 +76,7 @@ async def build() -> dict:
                 ],
                 "policies": [
                     {"id": str(p["id"]), "name": p["name"], "definition": p["definition"]}
-                    for p in (await c.execute(in_force.where(policies.c.tenant_id == t["id"]))).mappings()
+                    for p in (await c.execute(IN_FORCE.where(policies.c.tenant_id == t["id"]))).mappings()
                 ],
                 "revocations": [
                     {"kind": r["kind"], "value": r["value"], "at": int(r["revoked_at"].timestamp())}

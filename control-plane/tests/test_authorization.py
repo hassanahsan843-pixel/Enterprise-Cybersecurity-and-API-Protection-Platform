@@ -1,21 +1,30 @@
 """Every route against every role. A new route without a rule here fails."""
 
-import time
 from uuid import uuid4
 
 import pytest
 from app.main import app
 from app.security import ROLE_PERMISSIONS
-from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi.routing import APIRoute
 
-from tests.conftest import as_role, client, new_tenant, token
+from tests.conftest import as_role, client, new_tenant
 
 PUBLIC = {"/healthz", "/readyz"}
-OWN_CHECK = {"/internal/v1/bundle"}  # gateway token, tested in test_bundle.py
+LOGIN = {("GET", "/api/v1/auth/login"), ("GET", "/api/v1/auth/callback")}
+# A gateway token and a signed logout token. Tested in their own files.
+OWN_CHECK = {"/internal/v1/bundle", "/api/v1/auth/backchannel-logout"}
 P = "/api/v1"
 EXPECTED = {
     ("GET", f"{P}/auth/me"): None,
+    ("POST", f"{P}/auth/logout"): None,
+    ("GET", f"{P}/members"): "members:read",
+    ("POST", f"{P}/members"): "members:write",
+    ("DELETE", f"{P}/members/{{member_id}}"): "members:write",
+    ("GET", f"{P}/platform/members"): "platform-members:read",
+    ("POST", f"{P}/platform/members"): "platform-members:write",
+    ("DELETE", f"{P}/platform/members/{{member_id}}"): "platform-members:write",
+    ("POST", f"{P}/policies/{{policy_id}}/versions/{{version}}/override"): "policies:override",
+    ("POST", f"{P}/policies/{{policy_id}}/override/end"): "policies:write",
     ("POST", f"{P}/apis"): "apis:write",
     ("GET", f"{P}/apis"): "apis:read",
     ("GET", f"{P}/apis/{{api_id}}"): "apis:read",
@@ -51,13 +60,13 @@ EXPECTED = {
 
 def test_every_route_is_covered():
     documented = {(m.upper(), path) for path, item in app.openapi()["paths"].items() for m in item}
-    assert documented == EXPECTED.keys()
+    assert documented == EXPECTED.keys() | LOGIN
     hidden = {r.path for r in app.routes if isinstance(r, APIRoute) and not r.include_in_schema}
     assert hidden <= PUBLIC | OWN_CHECK
 
 
 def url(path: str) -> str:
-    return path.format(api_id=uuid4(), credential_id=uuid4(), event_id=uuid4(), policy_id=uuid4(), tenant_id=uuid4(),
+    return path.format(api_id=uuid4(), credential_id=uuid4(), event_id=uuid4(), policy_id=uuid4(), member_id=uuid4(), tenant_id=uuid4(),
                        version=1, decision="approve", state="suspend")  # fmt: skip
 
 
@@ -67,7 +76,7 @@ async def test_anonymous_is_refused(method, path):
         assert (await c.request(method, url(path))).status_code == 401
 
 
-@pytest.mark.parametrize("role", [*ROLE_PERMISSIONS, "customer", "SECURITY_ADMIN"])
+@pytest.mark.parametrize("role", ROLE_PERMISSIONS)
 @pytest.mark.parametrize(("method", "path"), EXPECTED)
 async def test_role(role, method, path, tenant):
     needed = EXPECTED[method, path]
@@ -78,29 +87,7 @@ async def test_role(role, method, path, tenant):
     assert (status != 403) if permitted else (status == 403), status
 
 
-async def test_bad_tokens(tenant):
-    good = token(["security_admin"], tenant)
-    # nosemgrep: python.cryptography.security.insufficient-ec-key-size.insufficient-ec-key-size
-    other = ec.generate_private_key(ec.SECP256R1())
-    bad = {
-        "wrong key": token(["security_admin"], tenant, key=other),
-        "expired": token(["security_admin"], tenant, exp=time.time() - 120),
-        "wrong audience": token(["security_admin"], tenant, aud="bank-api"),
-        "wrong issuer": token(["security_admin"], tenant, iss="http://issuer.test/bank-a"),
-        "ID token": token(["security_admin"], tenant, header={"typ": "JWT"}),
-        "unknown key": token(["security_admin"], tenant, header={"kid": "2"}),
-        "tenant is not an ID": token(["security_admin"], "' OR 1=1"),
-        "altered": good[:-6] + "AAAAAA",
-        "junk": "a.b.c",
-    }
-    for name, value in bad.items():
-        async with client(value) as c:
-            assert (await c.get("/api/v1/apis")).status_code == 401, name
-    async with client(good) as c:
-        assert (await c.get("/api/v1/apis")).status_code == 200
-
-
-async def test_tenant_comes_from_the_token_only(admin):
+async def test_tenant_comes_from_the_session_only(admin):
     other = await new_tenant()
     async with as_role("security_admin", other) as c:
         made = (await c.post("/api/v1/apis", json={"name": "theirs", "upstream": "backend"})).json()
@@ -110,8 +97,3 @@ async def test_tenant_comes_from_the_token_only(admin):
     assert (await admin.post("/api/v1/apis", json=body)).status_code == 422
     for method, path in (("GET", ""), ("DELETE", ""), ("GET", "/endpoints")):
         assert (await admin.request(method, f"/api/v1/apis/{made['id']}{path}")).status_code == 404
-
-
-async def test_role_without_tenant_reads_nothing():
-    async with as_role("security_admin") as c:
-        assert (await c.get("/api/v1/apis")).status_code == 403

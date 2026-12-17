@@ -1,6 +1,7 @@
 """Usage: python -m lab.attack_simulator seed | attack | degraded <case>"""
 
 import hashlib
+import os
 import socket
 import sys
 import time
@@ -11,8 +12,8 @@ import httpx
 import jwt
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from lab.attack_simulator import seed
-from lab.attack_simulator.world import GATEWAY, http, identity, operator, scenarios, seen, tenants, wait_until
+from lab.attack_simulator import login, seed
+from lab.attack_simulator.world import GATEWAY, http, identity, operator, scenarios, seen, wait_until
 
 failures = 0
 BANK_A = {"Host": "bank-a.lab.test"}
@@ -37,7 +38,7 @@ def send(base: str, s: dict, headers: dict) -> httpx.Response:
 
 
 def analysts() -> dict[str, httpx.Client]:
-    return {slug: operator("security_analyst", tid) for slug, tid in tenants().items()}
+    return {slug: operator(f"{slug}-analyst") for slug in ("bank-a", "bank-b")}
 
 
 def event_for(analyst: httpx.Client, request_id: str) -> dict:
@@ -87,7 +88,7 @@ def protocol_attacks(desk: dict[str, httpx.Client]) -> None:
         "Encoded slash in path": f"GET /api/v1/accounts%2facc-1002 HTTP/1.1\r\n{host}\r\n",
         "Underscore header": f"GET /api/v1/branches HTTP/1.1\r\n{host}x_user: admin\r\n\r\n",
     }
-    platform = operator("super_admin")
+    platform = operator("platform-admin")
 
     def logged() -> int:
         # If Envoy stopped before reading the host, the event belongs to no tenant.
@@ -134,7 +135,7 @@ def abandoned_upload(desk: dict[str, httpx.Client]) -> None:
 
 def no_unexplained_events(desk: dict[str, httpx.Client]) -> None:
     """Every event must say why, and Envoy must not have answered uninspected."""
-    found = operator("super_admin").get("/platform/events").raise_for_status().json()
+    found = operator("platform-admin").get("/platform/events").raise_for_status().json()
     for analyst in desk.values():
         found += analyst.get("/events", params={"limit": 200}).raise_for_status().json()
     bad = {e["reason_code"] for e in found} & {"", "UNINSPECTED", "PROCESSOR_FAILED", "BODY_UNEXPECTED"}
@@ -171,7 +172,7 @@ def shared_rate_limit(desk: dict[str, httpx.Client]) -> None:
 
 
 def api_key_lifecycle() -> None:
-    admin = operator("security_admin", tenants()["bank-a"])
+    admin = operator("bank-a-admin")
     body = {"name": "Nightly report", "roles": ["reporting"]}
     made = admin.post("/credentials", json=body).raise_for_status().json()
     key = made["key"]
@@ -196,17 +197,69 @@ def api_key_lifecycle() -> None:
     report("API key: valid, other tenant, altered, revoked", problems, "200, 401, 401, 401")
 
 
+def operator_login() -> None:
+    """Attacks on the login, through the real identity provider."""
+    good = login.Browser()
+    callback = good.sign_in("bank-a-analyst")
+    cookie = good.http.cookies.get("aegis_login")
+    page = good.open(callback)
+    codes = {}
+    late = login.Browser()
+    late.http.cookies.set("aegis_login", cookie)
+    codes["code used twice"] = late.open(callback).status_code
+    codes["code in another browser"] = (
+        login.Browser().open(login.Browser().sign_in("bank-a-admin")).status_code
+    )
+    codes["no invitation"] = login.Browser().log_in("stranger").status_code - 2  # 403
+    for name, options in {"wrong one-time code": {"code": "000000"}, "no second factor yet": {}}.items():
+        who = "newcomer" if name == "no second factor yet" else "bank-b-analyst"
+        if login.Browser().sign_in(who, **options):
+            codes[name] = "logged in"
+    problems = [f"{n}: {c}" for n, c in codes.items() if c != 401]
+    for name, change in {
+        "other redirect": {"redirect_uri": "https://evil.test/"},
+        "no PKCE": {"code_challenge": None, "code_challenge_method": None},
+    }.items():
+        reply = login.Browser().start(**change)
+        sent = reply.headers.get("location", "")
+        if reply.status_code != 400 and "error=invalid_request" not in sent:
+            problems.append(f"{name}: {reply.status_code}")
+    form = {
+        "client_id": "aegis-console",
+        "client_secret": os.environ["AEGIS_OIDC_CLIENT_SECRET"],
+        "grant_type": "password",
+        "username": "bank-a-admin",
+        "password": os.environ["AEGIS_LAB_PASSWORD"],
+    }
+    if http.post(f"{login.PROVIDER}/realms/aegis/protocol/openid-connect/token", data=form).is_success:
+        problems.append("password grant is open")
+    if page.status_code != 200 or page.json()["role"] != "security_analyst":
+        problems.append(f"a correct login failed: {page.status_code}")
+    report("Operator login (password, code, invitation)", problems, "only the full login works")
+
+    # Another login: Keycloak itself dropped the one whose code was used twice.
+    good, problems = login.Browser(), []
+    if good.log_in("bank-b-reviewer").status_code != 200:
+        problems.append("the second login failed")
+    began = time.monotonic()
+    login.end_everywhere("bank-b-reviewer")
+    wait_until(
+        lambda: good.open(f"{login.CONTROL}/auth/me").status_code == 401, what="logout at the provider"
+    )
+    report("Logout at the provider ends the session", problems, f"{time.monotonic() - began:.1f}s")
+
+
 def operator_boundaries() -> None:
-    ids, problems = tenants(), []
-    admin = operator("security_admin", ids["bank-a"])
+    problems = []
+    admin = operator("bank-a-admin")
     policy = admin.get("/policies").json()[0]
     path = f"/policies/{policy['id']}"
     # Try to switch a protection off alone.
     body = {"definition": policy["definition"], "enabled": False, "reason": "attack by one administrator"}
     made = admin.post(f"{path}/versions", json=body).raise_for_status().json()
     version, approval = f"{path}/versions/{made['version']}", {"content_hash": made["content_hash"]}
-    analyst = operator("security_analyst", ids["bank-a"])
-    foreign = operator("security_admin", ids["bank-b"], name="reviewer")
+    analyst = operator("bank-a-analyst")
+    foreign = operator("bank-b-reviewer")
     attempts = {
         "activate without approval": (admin.post(f"{version}/activate"), 409),
         "approve own change": (admin.post(f"{version}/approve", json=approval), 409),
@@ -215,7 +268,7 @@ def operator_boundaries() -> None:
         "bank token": (httpx.get(f"{admin.base_url}policies", headers=identity("bank-admin")), 401),
     }
     problems += [f"{n}: {r.status_code}" for n, (r, want) in attempts.items() if r.status_code != want]
-    reviewer = operator("security_admin", ids["bank-a"], name="reviewer")
+    reviewer = operator("bank-a-reviewer")
     reviewer.post(f"{version}/reject", json=approval).raise_for_status()
     if admin.post(f"{version}/activate").status_code != 409:
         problems.append("a rejected version was activated")
@@ -227,7 +280,7 @@ def operator_boundaries() -> None:
 
 
 def revocation() -> None:
-    admin = operator("security_admin", tenants()["bank-a"])
+    admin = operator("bank-a-admin")
     path, sub, jti = f"{GATEWAY}/api/v1/accounts/acc-1001", f"stolen-{uuid4()}", str(uuid4())
     stolen = BANK_A | identity("customer-100", sub=sub, jti=jti)
     other = BANK_A | identity("customer-100", sub=sub, jti=str(uuid4()))
@@ -271,7 +324,7 @@ def around_the_gateway() -> None:
 
 def gateways_agree() -> None:
     def settled():
-        rows = operator("super_admin").get("/platform/gateways").raise_for_status().json()
+        rows = operator("platform-admin").get("/platform/gateways").raise_for_status().json()
         live = rows[:2]
         return live if len(live) == 2 and live[0]["bundle_seq"] == live[1]["bundle_seq"] else None
 
@@ -285,6 +338,7 @@ def attack() -> None:
         attack_once(s, desk)
     protocol_attacks(desk)
     api_key_lifecycle()
+    operator_login()
     operator_boundaries()
     around_the_gateway()
     revocation()
