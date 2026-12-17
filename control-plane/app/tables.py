@@ -98,6 +98,27 @@ events = _t(
     _c("request_id"), _c("gateway_id"), _c("latency_us", BigInteger),
     _c("principal_roles", ARRAY(Text)),
 )  # fmt: skip
+rules = _t("detection_rules", _c("id"), _c("version", Integer), _c("definition", JSONB), _ts("updated_at"))
+rule_settings = _t(
+    "rule_settings", _c("tenant_id", Uuid), _c("rule"), _c("enabled", Boolean), _c("threshold", Integer),
+    _c("updated_by"), _ts("updated_at"),
+)  # fmt: skip
+suppressions = _t(
+    "suppressions", _id(), _c("tenant_id", Uuid), _c("rule"), _c("entity_kind"), _c("entity_id"),
+    _c("reason"), _c("created_by"), _ts("created_at"), _ts("expires_at"),
+)  # fmt: skip
+alerts = _t(
+    "alerts", _id(), _c("tenant_id", Uuid), _c("rule"), _c("rule_version", Integer), _c("title"),
+    _c("severity"), _c("confidence", Integer), _c("entity_kind"), _c("entity_id"),
+    _c("event_count", BigInteger), _ts("first_seen"), _ts("last_seen"), _c("routes", ARRAY(Text)),
+    _c("sample_events", ARRAY(Uuid)), _c("evidence", JSONB), _c("risk_score", Integer), _ts("created_at"),
+    _c("status"), _c("resolution"), _c("comment"), _c("handled_by"),
+    Column("handled_at", TIMESTAMP(timezone=True)),
+)  # fmt: skip
+risk_scores = _t(
+    "risk_scores", _c("tenant_id", Uuid), _c("entity_kind"), _c("entity_id"), _c("score", Integer),
+    _ts("scored_at"), _c("signals", JSONB),
+)  # fmt: skip
 audit_logs = _t(
     "audit_logs", _id(), Column("seq", BigInteger, FetchedValue()), _c("tenant_id", Uuid), _ts("occurred_at"), _c("actor"), _c("action"),
     _c("target_type"), _c("target_id"), _c("detail", JSONB),

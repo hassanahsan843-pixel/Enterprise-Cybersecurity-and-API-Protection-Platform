@@ -38,6 +38,15 @@ EXPECTED = {
     ("GET", f"{P}/events"): "events:read",
     ("GET", f"{P}/events/statistics"): "events:read",
     ("GET", f"{P}/events/{{event_id}}"): "events:read",
+    ("GET", f"{P}/alerts"): "alerts:read",
+    ("GET", f"{P}/alerts/{{alert_id}}"): "alerts:read",
+    ("PUT", f"{P}/alerts/{{alert_id}}/status"): "alerts:write",
+    ("GET", f"{P}/risk"): "alerts:read",
+    ("GET", f"{P}/rules"): "rules:read",
+    ("PUT", f"{P}/rules/{{rule}}"): "rules:write",
+    ("GET", f"{P}/suppressions"): "rules:read",
+    ("POST", f"{P}/suppressions"): "rules:write",
+    ("POST", f"{P}/suppressions/{{suppression_id}}/end"): "rules:write",
     ("GET", f"{P}/audit-logs"): "audit:read",
     ("POST", f"{P}/policies"): "policies:write",
     ("GET", f"{P}/policies"): "policies:read",
@@ -71,7 +80,7 @@ def test_every_route_is_covered():
 
 
 def url(path: str) -> str:
-    return path.format(api_id=uuid4(), credential_id=uuid4(), event_id=uuid4(), policy_id=uuid4(), member_id=uuid4(), name="none", tenant_id=uuid4(),
+    return path.format(api_id=uuid4(), alert_id=uuid4(), suppression_id=uuid4(), rule="none", credential_id=uuid4(), event_id=uuid4(), policy_id=uuid4(), member_id=uuid4(), name="none", tenant_id=uuid4(),
                        version=1, decision="approve", state="suspend")  # fmt: skip
 
 

@@ -32,10 +32,11 @@ func Connect(user string, opts ...kgo.Opt) (*kgo.Client, error) {
 	if address == "" || password == "" {
 		return nil, errors.New("AEGIS_KAFKA_ADDR and AEGIS_KAFKA_PASSWORD are required")
 	}
-	return connect(address, user, password, opts...)
+	return Dial(address, user, password, opts...)
 }
 
-func connect(address, user, password string, opts ...kgo.Opt) (*kgo.Client, error) {
+// Dial is Connect with everything given.
+func Dial(address, user, password string, opts ...kgo.Opt) (*kgo.Client, error) {
 	return kgo.NewClient(append([]kgo.Opt{
 		kgo.SeedBrokers(address), kgo.ClientID(user), kgo.SASL(plain.Auth{User: user, Pass: password}.AsMechanism()),
 		kgo.RequiredAcks(kgo.AllISRAcks()),
@@ -91,10 +92,11 @@ func Prepare() error {
 	defer client.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	return prepare(ctx, kadm.NewClient(client), Standard, 6, 1)
+	return Setup(ctx, kadm.NewClient(client), Standard, 6, 1)
 }
 
-func prepare(ctx context.Context, admin *kadm.Client, t Topics, partitions int32, replicas int16) error {
+// Setup creates what is missing, so it can run again at any time.
+func Setup(ctx context.Context, admin *kadm.Client, t Topics, partitions int32, replicas int16) error {
 	for topic, keep := range map[string]time.Duration{t.Raw: 7 * day, t.Dead: 30 * day} {
 		size := "1073741824" // per partition, so a flood cannot fill the disk
 		ms := fmt.Sprint(keep.Milliseconds())
@@ -108,6 +110,7 @@ func prepare(ctx context.Context, admin *kadm.Client, t Topics, partitions int32
 	}
 	for _, rule := range []*kadm.ACLBuilder{
 		kadm.NewACLs().Allow("User:gateway").Topics(t.Raw).Operations(kadm.OpWrite, kadm.OpDescribe),
+		kadm.NewACLs().Allow("User:detector").Topics(t.Raw).Operations(kadm.OpRead, kadm.OpDescribe),
 		kadm.NewACLs().Allow("User:processor").Topics(t.Raw).Operations(kadm.OpRead, kadm.OpDescribe),
 		kadm.NewACLs().Allow("User:processor").Topics(t.Dead).Operations(kadm.OpWrite, kadm.OpDescribe),
 		kadm.NewACLs().Allow("User:processor").Groups(t.Group).Operations(kadm.OpRead, kadm.OpDescribe),

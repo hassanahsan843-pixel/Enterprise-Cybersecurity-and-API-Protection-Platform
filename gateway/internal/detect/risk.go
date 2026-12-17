@@ -1,0 +1,55 @@
+package detect
+
+import (
+	"math"
+	"time"
+)
+
+// halfLife: a score of 80 is 40 after this time without new signals.
+const halfLife = 15 * time.Minute
+
+var weights = map[string]float64{
+	"authentication": 0.30, "authorization": 0.25, "traffic": 0.20, "request": 0.15, "reputation": 0.10,
+}
+
+// Signal is the strongest recent finding of one kind.
+type Signal struct {
+	Rule  string    `json:"rule"`
+	Value float64   `json:"value"`
+	At    time.Time `json:"at"`
+}
+
+func (s Signal) now(t time.Time) float64 {
+	if passed := t.Sub(s.At); passed > 0 {
+		return s.Value * math.Pow(0.5, float64(passed)/float64(halfLife))
+	}
+	return s.Value
+}
+
+// Risk explains itself: each part names the rule it came from.
+type Risk struct {
+	Categories map[string]Signal `json:"categories"`
+	Floor      Signal            `json:"floor"`
+}
+
+func (r *Risk) apply(rule Rule, at time.Time) {
+	if r.Categories == nil {
+		r.Categories = map[string]Signal{}
+	}
+	if rule.Strength >= r.Categories[rule.Category].now(at) {
+		r.Categories[rule.Category] = Signal{rule.ID, rule.Strength, at}
+	}
+	if rule.Floor >= r.Floor.now(at) {
+		r.Floor = Signal{rule.ID, rule.Floor, at}
+	}
+}
+
+// Score is the weighted sum, or the floor of the strongest single finding when
+// that is higher. With the sum alone, a certain attack of one kind scores 25.
+func (r *Risk) Score(at time.Time) int {
+	sum := 0.0
+	for category, s := range r.Categories {
+		sum += weights[category] * s.now(at)
+	}
+	return int(math.Round(min(100, max(sum, r.Floor.now(at)))))
+}

@@ -11,11 +11,13 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"github.com/twmb/franz-go/pkg/kgo"
 
+	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/detect"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/pipeline"
 )
 
-// runProcessor stores events. It is the only process here with database access.
+// runProcessor stores events. Only it and the detector have database access.
 func runProcessor() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -29,20 +31,38 @@ func runProcessor() error {
 		return err
 	}
 	defer p.Client.Close()
+	return serve(ctx, "processor", p)
+}
 
+// runDetector looks for attacks in the same stream, independently of storing it.
+func runDetector() error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return serve(ctx, "detector", &detect.Detector{
+		Database: os.Getenv("AEGIS_EVENTS_URL"), Topic: pipeline.Standard.Raw,
+		Connect: func(opts ...kgo.Opt) (*kgo.Client, error) { return pipeline.Connect("detector", opts...) },
+	})
+}
+
+type worker interface {
+	Ready() bool
+	Run(context.Context)
+}
+
+func serve(ctx context.Context, name string, w worker) error {
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", promhttp.Handler())
-	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
-		if !p.Ready() {
-			w.WriteHeader(http.StatusServiceUnavailable)
+	mux.HandleFunc("GET /readyz", func(out http.ResponseWriter, _ *http.Request) {
+		if !w.Ready() {
+			out.WriteHeader(http.StatusServiceUnavailable)
 		}
 	})
 	server := &http.Server{Addr: processorAddr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	failed := make(chan error, 1)
 	go func() { failed <- server.ListenAndServe() }()
-	slog.Info("processor started")
+	slog.Info(name + " started")
 	done := make(chan struct{})
-	go func() { p.Run(ctx); close(done) }()
+	go func() { w.Run(ctx); close(done) }()
 	select {
 	case err := <-failed:
 		return err

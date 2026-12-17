@@ -11,6 +11,7 @@ flowchart LR
   gw <-->|shared counters| redis[(Redis)]
   gw -->|events| kafka[(Kafka)]
   kafka --> proc[Processor] --> pg[(PostgreSQL)]
+  kafka --> det[Detector] -->|alerts, risk| pg
   gw -->|polls every 2 s| cp[Control plane, FastAPI]
   cp <--> pg
   admin([Administrator]) --> cp
@@ -23,7 +24,8 @@ flowchart LR
 | Route server | Resolves backend names and gives Envoy only permitted addresses | Listen on the network |
 | Control plane | Tenants, APIs, specifications, policies, keys, events | Take part in live traffic |
 | Processor | Checks events and stores them | Decide about a request |
-| Kafka | Holds events until they are stored | Delay a request |
+| Detector | Finds attacks that span several requests, and scores risk | Allow or refuse a request |
+| Kafka | Holds events until they are stored and analysed | Delay a request |
 | PostgreSQL | Stores everything; row-level security separates tenants | Rely on the application to filter |
 | Redis | Rate limit counters | Hold anything that must survive |
 
@@ -65,13 +67,30 @@ In an emergency one administrator can enforce a version alone, for at most 4 hou
 
 Every administrative change is written to an audit log in which each entry contains the hash of the one before. `GET /api/v1/audit-logs/verify` finds altered or missing entries.
 
+## Detection
+
+The detector reads every event and applies [rules](../gateway/internal/detect/rules.json) over time windows. Its reasons are in [ADR 0010](adr/0010-detection.md).
+
+| Finding | Blamed |
+|---|---|
+| Several objects of others, or one object again and again | The user or API key |
+| Functions of another role | The user or API key |
+| Far above the rate limit, or far more traffic than usual | The user or API key |
+| Many kinds of invalid requests | The user or API key |
+| API key refused repeatedly in a network that is new to it | The API key |
+| Many invalid credentials | The address |
+| Search for undocumented endpoints | The address |
+| Deprecated endpoint in use, or an unusual surge | The endpoint |
+
+`GET /api/v1/alerts` lists alerts, `/risk` the current scores with their causes, and `/rules` the rules. Analysts handle alerts; changing rules and suppressing findings needs an administrator.
+
 ## Networks
 
 | Network | Members | Reachable from the host |
 |---|---|---|
 | `edge` | Clients, Envoy | Port 18080 |
 | `core` | Envoy, gateway, route server, control plane, PostgreSQL, Redis, token issuer, Keycloak | Ports 18000 and 18081 |
-| `events` | Gateway, Kafka, processor | None |
+| `events` | Gateway, Kafka, processor, detector | None |
 | `identity` | Keycloak and its database | None |
 | `lab` | Envoy, route server, backends, token issuer; no internet route | No |
 
@@ -81,7 +100,8 @@ Every administrative change is written to an audit log in which each entry conta
 |---|---|
 | Redis | Critical routes return 503. Others use half the limit, counted per replica |
 | Control plane, PostgreSQL | Enforcement continues, also after a gateway restart. Events wait in Kafka |
-| Processor | Enforcement continues. Events wait in Kafka |
+| Processor | Enforcement and detection continue. Events wait in Kafka |
+| Detector | Enforcement continues. Attacks in the meantime are reported after the restart |
 | Kafka | Enforcement continues. Events about blocked requests go to disk, the others wait in memory ([ADR 0009](adr/0009-event-pipeline.md)) |
 | Gateway | Every request fails, public ones included |
 | Control plane, for over an hour | Critical routes return 503, because policies can no longer be confirmed. Others continue |
@@ -106,4 +126,6 @@ The control plane checks a policy against the imported specifications before act
 - When a server's address is reused, requests can reach the wrong backend for a few seconds. Backends that check the assertion refuse them. TLS with verified names closes this in G7.
 - A dry run covers at most the latest 5,000 requests, and cannot repeat decisions that depend on a token or body.
 - Only OpenAPI 3.0 and JSON bodies up to 64 KB. Schemas using `allOf`, `anyOf` or `oneOf` keep undeclared fields unless they say `additionalProperties: false`.
+- Detection only reports. Risk does not influence decisions until G3c, and thresholds are not calibrated until G5.
+- Detection misses attackers who stay below every threshold or change address for each attempt.
 - Events still in memory are lost if a gateway crashes, and events about allowed requests also if it restarts while Kafka is down.

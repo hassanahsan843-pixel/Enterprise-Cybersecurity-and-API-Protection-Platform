@@ -32,7 +32,7 @@ Anonymous internet client; authenticated customer; malicious or careless tenant 
 | T14 | Disclosure | SSRF through upstreams, OpenAPI `$ref`, scanner, webhooks | Address checks after DNS, allowlists | Proven for upstreams, including DNS changes, and for `$ref`; request schemas refuse unlisted webhook targets; egress control G3, scanner G4 |
 | T15 | Tampering | Stored XSS or spreadsheet formulas in event data | Escaping, CSP, safe exports | Planned (G6) |
 | T16 | Denial | Attacker locks out a victim using failures in their name | Risk attaches to source; step-up for accounts | Planned (G3) |
-| T17 | Tampering | Baseline poisoning | Slow updates, absolute limits, peers | Planned (G3) |
+| T17 | Tampering | Baseline poisoning | Slow updates, absolute limits, peers | Proven with simulated time |
 | T18 | Denial | Regex or schema complexity attack | Linear-time regex, size, depth and value limits, no YAML aliases | In place; limits tested |
 | T19 | Disclosure | Secrets in events or logs | Never record headers, bodies or query strings | In place; query removal tested |
 | T20 | Disclosure | Secrets committed to a public repository | Pre-commit and CI scanning | Proven |
@@ -46,6 +46,10 @@ Anonymous internet client; authenticated customer; malicious or careless tenant 
 | T28 | Disclosure | Replies expose internal fields | Fields removed or masked; unreadable replies refused | Proven |
 | T29 | Tampering | Someone on the internal network forges or reads events | Separate network, one password and minimal rights per client | Rights proven; traffic is not encrypted until G7 |
 | T30 | Repudiation | An attacker causes an outage to hide events | Events about blocked requests go to disk, with a size limit; losses are counted | Proven for Kafka and processor outages |
+| T31 | Denial | An attacker gets a customer locked out by failing in their name | Failed credentials count against the address only | Proven |
+| T32 | Denial | A botnet buries real alerts under thousands of others | Repeats joined; at most 200 new alerts per rule, tenant and hour | Proven |
+| T33 | Repudiation | An administrator silences detection | Second login check, audit entry, suppressions end after 30 days at most | In place; one person can still switch a rule off |
+| T34 | Denial | A crafted event stops detection for everyone | Unreadable events skipped | Proven |
 
 ## Accepted limits
 

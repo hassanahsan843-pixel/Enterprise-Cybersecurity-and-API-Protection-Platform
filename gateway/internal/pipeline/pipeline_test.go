@@ -25,13 +25,13 @@ func event() events.Event {
 
 func TestParse(t *testing.T) {
 	good, _ := json.Marshal(event())
-	if _, err := parse(good); err != nil {
+	if _, err := Parse(good); err != nil {
 		t.Fatal(err)
 	}
 	early := event() // refused by Envoy before it read the request
 	early.HTTPMethod, early.Path, early.RequestID = "", "", ""
 	if data, _ := json.Marshal(early); true {
-		if _, err := parse(data); err != nil {
+		if _, err := Parse(data); err != nil {
 			t.Error(err)
 		}
 	}
@@ -48,7 +48,7 @@ func TestParse(t *testing.T) {
 		"bad tenant": change(`"tenant_id":null`, `"tenant_id":"1"`), "long path": change(`"path":"/"`, `"path":"`+strings.Repeat("a", 2000)+`"`),
 		"too large": change("{", "{"+strings.Repeat(" ", maxMessage)), "negative time": change(`"latency_us":0`, `"latency_us":-1`),
 	} {
-		_, err := parse([]byte(bad))
+		_, err := Parse([]byte(bad))
 		if err == nil {
 			t.Errorf("%s was accepted", name)
 		} else if strings.Contains(err.Error(), "--") || strings.Contains(err.Error(), "password") {
@@ -71,7 +71,7 @@ func broker(t *testing.T, user string, opts ...kgo.Opt) *kgo.Client {
 	if address == "" {
 		t.Skip("TEST_KAFKA_ADDR is not set")
 	}
-	c, err := connect(address, user, os.Getenv("TEST_KAFKA_"+strings.ToUpper(user)), opts...)
+	c, err := Dial(address, user, os.Getenv("TEST_KAFKA_"+strings.ToUpper(user)), opts...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +87,7 @@ func prepared(t *testing.T) Topics {
 	topics := Topics{Raw: id, Dead: id + ".dlq", Group: id}
 	admin := kadm.NewClient(broker(t, "admin"))
 	for range 2 { // a second run changes nothing
-		if err := prepare(ctx, admin, topics, 2, 1); err != nil {
+		if err := Setup(ctx, admin, topics, 2, 1); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -120,7 +120,7 @@ func TestRights(t *testing.T) {
 		t.Error("the gateway deleted a topic")
 	}
 	for user, password := range map[string]string{"gateway": "wrong", "nobody": ""} {
-		c, err := connect(os.Getenv("TEST_KAFKA_ADDR"), user, password)
+		c, err := Dial(os.Getenv("TEST_KAFKA_ADDR"), user, password)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -216,3 +216,30 @@ class UpstreamIn(Strict):
     name: Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")]
     host: Annotated[str, Field(pattern=r"^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$")]
     port: int = Field(ge=1, le=65535)
+
+
+class RuleSettingIn(Strict):
+    enabled: bool = True
+    # None uses the rule's own value.
+    threshold: Annotated[int, Field(ge=1, le=100_000)] | None = None
+    reason: Reason
+
+
+class SuppressionIn(Strict):
+    rule: Name
+    entity_kind: Literal["user", "api_key", "ip", "endpoint"]
+    entity_id: Annotated[str, Field(min_length=1, max_length=1100, pattern=r"^[^\x00]+$")]
+    hours: Annotated[int, Field(ge=1, le=720)]
+    reason: Annotated[str, Field(min_length=10, max_length=500)]
+
+
+class AlertUpdate(Strict):
+    status: Literal["open", "acknowledged", "closed"]
+    resolution: Literal["true_positive", "false_positive", "harmless"] | None = None
+    comment: Annotated[str, Field(max_length=2000)] | None = None
+
+    @model_validator(mode="after")
+    def closed_needs_a_result(self):
+        if (self.status == "closed") != (self.resolution is not None):
+            raise ValueError("a resolution belongs to a closed alert, and only to that")
+        return self

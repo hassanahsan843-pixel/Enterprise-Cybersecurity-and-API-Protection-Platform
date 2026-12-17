@@ -8,7 +8,19 @@ from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from app import bundle
-from app.api import apis, auth, credentials, events, members, policies, revocations, tenants, upstreams
+from app.api import (
+    alerts,
+    apis,
+    auth,
+    credentials,
+    events,
+    members,
+    policies,
+    revocations,
+    rules,
+    tenants,
+    upstreams,
+)
 from app.db import dispose, platform_tx
 
 log = logging.getLogger("aegis")
@@ -67,7 +79,19 @@ async def readyz():
 v1 = APIRouter(prefix="/api/v1")
 
 
-for module in (apis, auth, credentials, events, members, policies, revocations, tenants, upstreams):
+for module in (
+    alerts,
+    apis,
+    auth,
+    credentials,
+    events,
+    members,
+    policies,
+    revocations,
+    rules,
+    tenants,
+    upstreams,
+):
     v1.include_router(module.router)
 app.include_router(v1)
 app.include_router(bundle.router)
