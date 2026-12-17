@@ -1,0 +1,42 @@
+# Secrets: only *.example files may be committed
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+secrets/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.hypothesis/
+
+# Go
+bin/
+*.test
+*.out
+
+# Node
+node_modules/
+dist/
+coverage/
+playwright-report/
+test-results/
+
+# Infrastructure state can contain secrets
+*.tfstate
+*.tfstate.*
+.terraform/
+
+# Local
+.claude/
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+*.log

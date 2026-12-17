@@ -1,0 +1,19 @@
+name: aegis-g0-rls
+services:
+  postgres:
+    image: postgres:18.7-alpine@sha256:5a7b763f3942d5a6fb42d1d966db8b86de69dfb6ebe7a95670231bc110622a9d
+    environment:
+      # Throwaway local database; not a real credential.
+      POSTGRES_PASSWORD: local-experiment-only
+    volumes: ["./schema.sql:/docker-entrypoint-initdb.d/schema.sql:ro"]
+    tmpfs: ["/var/lib/postgresql"]
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, postgres]
+      interval: 1s
+      retries: 30
+  tests:
+    build: .
+    image: aegis-g0-rls:local
+    profiles: [run]
+    depends_on:
+      postgres: { condition: service_healthy }

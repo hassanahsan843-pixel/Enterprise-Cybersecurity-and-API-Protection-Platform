@@ -1,0 +1,47 @@
+# Threat model
+
+Scope: the platform itself. First version, G0. Reviewed at every generation gate.
+
+Status: **Proven** has a test. **Planned (Gn)** is designed but not built.
+
+## Assets
+
+Protected backend data, tenant policies, signing keys, API keys, audit history, event data, and the availability of customer APIs.
+
+## Attackers
+
+Anonymous internet client; authenticated customer; malicious or careless tenant administrator; compromised backend; compromised dependency or build step.
+
+## Threats
+
+| ID | Type | Threat | Control | Status |
+|---|---|---|---|---|
+| T01 | Elevation | Request reaches the backend before the verdict | Buffered mode | Proven |
+| T02 | Elevation | Gateway outage opens access | Fail closed | Proven |
+| T03 | Denial | Oversized body holds a connection open | Size check at headers, request timeout | Proven |
+| T04 | Tampering | Parser mismatch or request smuggling | Envoy rejects ambiguous framing, encoded slashes and underscore headers | Proven for listed cases; fuzzing G1 |
+| T05 | Elevation | Backend contacted directly | Network isolation, mTLS, signed assertion | Planned (G1–G2) |
+| T06 | Spoofing | Forged internal headers or client IP | Strip headers, fixed trusted proxy count | Planned (G1) |
+| T07 | Disclosure | Tenant context leaks through pooled connections | Transaction-local setting, forced RLS | Proven |
+| T08 | Disclosure | RLS bypass through partitions or views | No partition grants, invoker views | Proven |
+| T09 | Spoofing | Stolen or revoked token reused | Short lifetime, denylist | Planned (G2) |
+| T10 | Elevation | BOLA across customers | Three object modes, plus backend checks | Planned (G1–G2) |
+| T11 | Tampering | Forged or replayed old policy bundle | Signature and increasing version | Planned (G2) |
+| T12 | Elevation | Administrator approves their own policy | Two-person rule in the database | Planned (G2) |
+| T13 | Repudiation | Audit history altered | Append-only, hash chain, external copy | Planned (G2) |
+| T14 | Disclosure | SSRF through upstreams, OpenAPI `$ref`, scanner, webhooks | Address checks after DNS, allowlists | Planned (G1–G4) |
+| T15 | Tampering | Stored XSS or spreadsheet formulas in event data | Escaping, CSP, safe exports | Planned (G6) |
+| T16 | Denial | Attacker locks out a victim using failures in their name | Risk attaches to source; step-up for accounts | Planned (G3) |
+| T17 | Tampering | Baseline poisoning | Slow updates, absolute limits, peers | Planned (G3) |
+| T18 | Denial | Regex or schema complexity attack | Linear-time regex, limits | Planned (G1) |
+| T19 | Disclosure | Secrets in events or logs | Redaction at source | Planned (G1) |
+| T20 | Disclosure | Secrets committed to a public repository | Pre-commit and CI scanning | Proven |
+| T21 | Tampering | Compromised dependency, image or CI action | Pinning, scanning, minimal permissions | Partly in place; signing G7 |
+| T22 | Elevation | Prompt injection into the Copilot | Read-only, tenant-scoped, no actions | Planned (G6) |
+| T23 | Elevation | Scanner aimed at third parties | Ownership proof, network allowlist | Planned (G4) |
+
+## Accepted limits
+
+- Blocking a response does not undo a write.
+- Encrypted outbound traffic can be controlled only by destination and volume.
+- A database superuser can bypass RLS and alter audit rows. The external hash makes tampering detectable, not impossible.

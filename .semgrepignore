@@ -1,0 +1,5 @@
+# G0 test harnesses: isolated containers with plain HTTP on purpose, never shipped.
+# Secret, dependency and lint checks still cover them. Do not add product code here.
+experiments/
+.venv/
+node_modules/
