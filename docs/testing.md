@@ -144,6 +144,18 @@ Through the gateway some findings remain, in both banks: the lab has no rate lim
 
 Unit tests run the scanner against a small sound bank, where it must find nothing, and a backend that says yes to everything, where it must confirm nothing.
 
+## Data for machine learning
+
+| Test | Result |
+|---|---|
+| The same seed twice | Identical events, labels and dataset, down to the byte |
+| Events against the published schema, and through the gateway's parser | All accepted; labels are never inside an event |
+| Refused logins | Name nobody, as at the gateway |
+| A client or attack run placed in two splits, test earlier than training, an extra input, a missing withheld family | The build fails |
+| Feature windows | Counted per client and minute; repeats of a request, backends and events without a tenant left out; late events dropped, never counted twice; input order does not matter |
+
+The dataset of seed 7 has 62,000 normal rows and 1,500 attack rows in training, validation and test, and 1,055 rows of the withheld family. Its report warns that one feature alone separates each attack class with AUC above 0.99. **The generated attacks are easier than real ones**, and G5b must show what models add to the rules on these terms.
+
 ## Load
 
 The table was measured for G1. Single later runs at 200 requests per second, p50 / p95 through the gateway:

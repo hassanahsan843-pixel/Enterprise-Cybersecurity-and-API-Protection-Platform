@@ -70,6 +70,8 @@ Anonymous internet client; authenticated customer; malicious or careless tenant 
 | T52 | Disclosure | ZAP keeps one tenant's replies or logins for another | It never sees logins; its session is replaced before and after each scan, in memory only | Proven by test; ZAP itself is trusted for this |
 | T53 | Tampering | A backend puts text into reports through ZAP's alerts | Only plugin number, plain title, risk, CWE, method and path are taken; reports escape everything and run no scripts | Proven |
 | T54 | Repudiation | A risk is accepted quietly, or for ever | Reason required, at most a year, audited, ends by itself, still counted in the score | Proven |
+| T55 | Tampering | A client puts text into training data, or poisons it | Events carry counts, codes and a hash of the User-Agent, never its text; training data is generated, never taken from live traffic | Proven for G5a; live data is not used for training |
+| T56 | Spoofing | Live features differ from those a model was trained on, so it fails silently | One Go package computes both | By design; live use follows in G5c |
 
 ## Accepted limits
 

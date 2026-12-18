@@ -123,6 +123,17 @@ def deps() -> None:
     )  # fmt: skip
 
 
+def dataset() -> None:
+    """Generate labelled traffic and build a dataset in ml/data, named by its content."""
+    run("docker", "build", "-q", "-f", "ml/Dockerfile", "--target", "runtime", "-t", "aegis-ml:local", ".")
+    (ROOT / "ml" / "data").mkdir(exist_ok=True)
+    seed = os.environ.get("AEGIS_SEED", "7")
+    run(
+        "docker", "run", "--rm", "--network", "none", "-v", f"{ROOT / 'ml' / 'data'}:/data", "aegis-ml:local",
+        "dataset", "--seed", seed,
+    )  # fmt: skip
+
+
 def experiments() -> None:
     """Re-run the G0 experiments that the architecture depends on."""
     for name, steps in {
@@ -205,6 +216,8 @@ def unit() -> None:
     # Control plane tests first: they also prepare the test database.
     run("docker", "compose", "run", "--rm", "--build", "control-plane-tests")
     run("docker", "compose", "run", "--rm", "--build", "--no-deps", "scanner-tests")
+    run("docker", "build", "-q", "-f", "ml/Dockerfile", "--target", "test", "-t", "aegis-ml-tests:local", ".")
+    run("docker", "run", "--rm", "--network", "none", "aegis-ml-tests:local")
     secret = dict(re.findall(r"^(\w+)=(.+)$", (ROOT / ".env").read_text(encoding="utf-8"), re.MULTILINE))
     # Passed to Docker by name, so the values are not printed.
     os.environ["TEST_REDIS_PASSWORD"] = secret["AEGIS_REDIS_PASSWORD"]
@@ -351,6 +364,7 @@ STEPS = (
     sast,
     deps,
     experiments,
+    dataset,
     unit,
     attack,
     dlq,

@@ -772,6 +772,14 @@ Delivered in three parts:
 
 **Gate:** results reproducible from one command and seed; gradient check passes; ML compared with rules on the same test set; withheld family reported even if poor; stopping the ML service changes no enforcement result.
 
+Delivered in three parts:
+
+| Part | Build items | State |
+|---|---|---|
+| G5a | 1 and 2. Features computed by the gateway's code for training and live use ([ADR 0016](adr/0016-ml-data.md)) | Complete |
+| G5b | 3 and 4 | Next |
+| G5c | 5 | |
+
 ### G6: SOC dashboard
 
 **Build**

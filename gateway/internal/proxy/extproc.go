@@ -328,6 +328,13 @@ func (s *Server) record(x *exchange, code int) {
 	if r.IP.IsValid() {
 		base.SourceIP = events.Ptr(r.IP.String())
 	}
+	base.UserAgentHash = events.AgentHash(r.Header.Get("user-agent"))
+	if n, err := strconv.ParseInt(r.Header.Get("content-length"), 10, 64); err == nil && n >= 0 {
+		base.RequestBytes = &n
+	} else if x.body != nil || !r.HasBody {
+		n := int64(len(x.body))
+		base.RequestBytes = &n
+	}
 	if r.Tenant != nil {
 		base.TenantID = &r.Tenant.ID
 	}

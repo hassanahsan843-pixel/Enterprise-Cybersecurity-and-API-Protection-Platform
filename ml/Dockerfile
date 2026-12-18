@@ -1,0 +1,27 @@
+# Built from the repository root: it needs the gateway's feature code.
+FROM golang:1.27.5-alpine@sha256:5f45016684b61f62471a0fb44e9f5db16a4583df2cd2897c8e601123415c124d AS features
+WORKDIR /src
+ENV CGO_ENABLED=0 GOFLAGS=-tags=no_fs_access
+COPY gateway/go.mod gateway/go.sum ./
+RUN go mod download
+COPY gateway/ .
+RUN go build -trimpath -ldflags="-s -w" -o /out/gateway ./cmd/gateway
+
+FROM ghcr.io/astral-sh/uv:python3.13-alpine@sha256:2243f8ef232431b9594098b2e27be42754a5301f56349f368c833bde73a06a34 AS base
+WORKDIR /app
+ENV UV_LINK_MODE=copy PYTHONDONTWRITEBYTECODE=1 PATH="/app/.venv/bin:/usr/local/bin:/usr/bin:/bin"
+COPY ml/pyproject.toml ml/uv.lock ./
+RUN uv sync --frozen --no-dev
+COPY --from=features /out/gateway /usr/local/bin/gateway
+COPY ml/aegis_ml/ aegis_ml/
+COPY schemas/ /schemas/
+
+FROM base AS test
+RUN uv sync --frozen
+COPY ml/tests/ tests/
+USER 65532:65532
+CMD ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+
+FROM base AS runtime
+USER 65532:65532
+ENTRYPOINT ["python", "-m", "aegis_ml"]

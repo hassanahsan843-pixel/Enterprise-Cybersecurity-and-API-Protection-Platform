@@ -28,6 +28,8 @@
     "request_id": { "type": "string", "maxLength": 64 },
     "gateway_id": { "type": "string", "maxLength": 64 },
     "latency_us": { "type": "integer", "minimum": 0, "description": "Time spent in gateway logic, not the backend" },
+    "request_bytes": { "type": ["integer", "null"], "minimum": 0, "description": "Body size: the declared length, or what was read. Null when unknown" },
+    "user_agent_hash": { "type": ["string", "null"], "pattern": "^[0-9a-f]{16}$", "description": "Start of the SHA-256 of the User-Agent header; the text itself is never kept" },
     "rules": { "type": ["array", "null"], "maxItems": 20, "items": { "type": "string", "pattern": "^[0-9]{1,10}$" }, "description": "Firewall rules that matched, only for WAF_MATCH" }
   }
 }
