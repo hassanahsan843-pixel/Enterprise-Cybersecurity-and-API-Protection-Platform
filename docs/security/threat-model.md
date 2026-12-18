@@ -72,6 +72,8 @@ Anonymous internet client; authenticated customer; malicious or careless tenant 
 | T54 | Repudiation | A risk is accepted quietly, or for ever | Reason required, at most a year, audited, ends by itself, still counted in the score | Proven |
 | T55 | Tampering | A client puts text into training data, or poisons it | Events carry counts, codes and a hash of the User-Agent, never its text; training data is generated, never taken from live traffic | Proven for G5a; live data is not used for training |
 | T56 | Spoofing | Live features differ from those a model was trained on, so it fails silently | One Go package computes both | By design; live use follows in G5c |
+| T57 | Tampering | A model file is swapped, or runs code when it is loaded | Models leave training only as ONNX, which is data, never as pickle; each is identified by its SHA-256 in the registry and checked against the model it came from | Proven for G5b; loading by hash follows in G5c |
+| T58 | Elevation of privilege | A model's score lets a request through, or a model is used before anyone has checked it | Models are exported as candidates with nobody's approval and wired to nothing; authentication and authorization never read a score | By design; G5c adds shadow mode and approval |
 
 ## Accepted limits
 

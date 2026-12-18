@@ -134,6 +134,27 @@ def dataset() -> None:
     )  # fmt: skip
 
 
+def train() -> None:
+    """Train, evaluate and export every model on the newest dataset in ml/data."""
+    data = ROOT / "ml" / "data"
+    folders = sorted(
+        (p for p in data.glob("*") if (p / "manifest.json").exists()), key=lambda p: p.stat().st_mtime
+    )
+    if not folders:
+        sys.exit("no dataset: run `dev.py dataset` first")
+    run("docker", "build", "-q", "-f", "ml/Dockerfile", "--target", "runtime", "-t", "aegis-ml:local", ".")
+    (ROOT / "ml" / "models").mkdir(exist_ok=True)
+    commit = subprocess.run(
+        ["git", "rev-parse", "HEAD"], check=False, capture_output=True, text=True, cwd=ROOT
+    ).stdout.strip()
+    seed = os.environ.get("AEGIS_SEED", "7")
+    run(
+        "docker", "run", "--rm", "--network", "none", "-e", f"AEGIS_COMMIT={commit}",
+        "-v", f"{folders[-1]}:/dataset:ro", "-v", f"{ROOT / 'ml' / 'models'}:/models", "aegis-ml:local",
+        "train", "--dataset", "/dataset", "--seed", seed,
+    )  # fmt: skip
+
+
 def experiments() -> None:
     """Re-run the G0 experiments that the architecture depends on."""
     for name, steps in {
@@ -365,6 +386,7 @@ STEPS = (
     deps,
     experiments,
     dataset,
+    train,
     unit,
     attack,
     dlq,

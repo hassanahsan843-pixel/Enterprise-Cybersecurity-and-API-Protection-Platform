@@ -156,6 +156,36 @@ Unit tests run the scanner against a small sound bank, where it must find nothin
 
 The dataset of seed 7 has 62,000 normal rows and 1,500 attack rows in training, validation and test, and 1,055 rows of the withheld family. Its report warns that one feature alone separates each attack class with AUC above 0.99. **The generated attacks are easier than real ones**, and G5b must show what models add to the rules on these terms.
 
+## Models
+
+`dev.py train` on the dataset of seed 7, in about two minutes. Two runs give byte-identical models, metrics and registry. Full results: [docs/ml/evaluation-seed7.md](ml/evaluation-seed7.md).
+
+| Test | Result |
+|---|---|
+| Backpropagation against finite differences | Within 1e-6 on test data, 2.6e-5 on real rows, where a step can cross a ReLU's kink; a gradient wrong by 10% is caught |
+| The NumPy network against PyTorch with the same weights | Probabilities, loss and gradients agree to 1e-15; after training from the same start, to 5e-15 |
+| Softmax with extreme inputs, cross-entropy and Adam's first step | Worked out by hand |
+| Every ONNX file against the model it came from | Largest difference 1.2e-6 |
+| Intervals | Resample whole clients and runs, so two clients give a wide interval, not a narrow one |
+| Our rules, run offline by the gateway binary | The same findings as live, whatever the order of events |
+
+What the seed-7 results say, on 14,372 test rows (4 days):
+
+| | Rules | Best model |
+|---|---|---|
+| Attack recall | 88.7% | 98.0% (random forest) |
+| False-positive rate | 0.0% | 0.3% (about 9 false alerts a day) |
+| Macro F1 over six classes | 0.939 | 0.959 (0.908–0.975) |
+| Recall in minutes with 1–5 requests | 78.1% | 94.8% |
+
+- **Model 1.** Isolation Forest catches 61% of attack rows against 35% for z-scores. It flags 30% of batch jobs' minutes, so it is no use alone.
+- **Model 3.** Behavioural risk catches 99.3% with 85.9% precision, against 61% and 57% for Model 1 alone.
+- **The network.** The hand-written network reaches macro F1 0.938, below the tree models, so the random forest is the candidate.
+- **The withheld family.** Every classifier flags all of it, and the rules none. Those classifiers also flag 35–53% of honest users' minutes that look the same: an anonymous address with refused logins. They learnt "a refused login", not the attack.
+- **Hard cases.** The best model flags 13% of the minutes of people who mistype their key, and 5% of phones changing address. The rules flag neither.
+
+**These numbers describe our generator.** One feature alone separates each attack class, so they are an upper bound, not a measure of real detection.
+
 ## Load
 
 The table was measured for G1. Single later runs at 200 requests per second, p50 / p95 through the gateway:

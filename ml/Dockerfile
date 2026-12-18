@@ -7,9 +7,10 @@ RUN go mod download
 COPY gateway/ .
 RUN go build -trimpath -ldflags="-s -w" -o /out/gateway ./cmd/gateway
 
-FROM ghcr.io/astral-sh/uv:python3.13-alpine@sha256:2243f8ef232431b9594098b2e27be42754a5301f56349f368c833bde73a06a34 AS base
+# Debian: PyTorch, XGBoost and ONNX Runtime publish no packages for Alpine.
+FROM ghcr.io/astral-sh/uv:python3.13-bookworm-slim@sha256:531f855bda2c73cd6ef67d56b733b357cea384185b3022bd09f05e002cd144ca AS base
 WORKDIR /app
-ENV UV_LINK_MODE=copy PYTHONDONTWRITEBYTECODE=1 PATH="/app/.venv/bin:/usr/local/bin:/usr/bin:/bin"
+ENV UV_LINK_MODE=copy PYTHONDONTWRITEBYTECODE=1 OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 PATH="/app/.venv/bin:/usr/local/bin:/usr/bin:/bin"
 COPY ml/pyproject.toml ml/uv.lock ./
 RUN uv sync --frozen --no-dev
 COPY --from=features /out/gateway /usr/local/bin/gateway
