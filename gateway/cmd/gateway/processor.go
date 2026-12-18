@@ -14,6 +14,7 @@ import (
 	"github.com/twmb/franz-go/pkg/kgo"
 
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/detect"
+	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/features"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/pipeline"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/risk"
 )
@@ -44,6 +45,16 @@ func runDetector() error {
 	return serve(ctx, "detector", &detect.Detector{
 		Database: os.Getenv("AEGIS_EVENTS_URL"), Topic: pipeline.Standard.Raw, Scores: risk.NewStore(rdb),
 		Connect: func(opts ...kgo.Opt) (*kgo.Client, error) { return pipeline.Connect("detector", opts...) },
+	})
+}
+
+// runFeaturizer turns the event stream into one row per client and minute, for
+// the scoring worker. Nothing waits for it.
+func runFeaturizer() error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return serve(ctx, "featurizer", &features.Live{
+		Connect: func(opts ...kgo.Opt) (*kgo.Client, error) { return pipeline.Connect("features", opts...) },
 	})
 }
 

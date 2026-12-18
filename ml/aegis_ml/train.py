@@ -13,9 +13,11 @@ from pathlib import Path
 
 import numpy as np
 
-from aegis_ml import data, export, metrics, models, report, torchnet
+from aegis_ml import data, drift, export, metrics, models, report, torchnet
 from aegis_ml.generate import CLASSES
 
+# A classifier flags a minute when the probability that it is not normal reaches this.
+ATTACK = 0.5
 MODEL2 = ("logistic_regression", "random_forest", "xgboost", "network_numpy", "network_pytorch")
 
 
@@ -147,14 +149,14 @@ def main(
         "network_numpy": export.network_model(net, scale),
     }
     registry, timing = [], {}
+    reference = drift.reference(train.x, data.FEATURES_V2)
     for name, onnx_model in exported.items():
         outputs = export.run(onnx_model, test.x)
         gap = export.difference(probabilities[name], export.probabilities(outputs))
         file, digest = export.save(onnx_model, out, name)
         timing[name] = timed(onnx_model, test.x)
-        registry.append(
-            entry(name, file, digest, manifest, commit, result["model2"][name], gap, "probabilities")
-        )
+        registry.append(entry(name, file, digest, manifest, commit, result["model2"][name], gap, "probabilities",
+                              threshold=ATTACK, reference=reference))  # fmt: skip
     for kind, detector in anomaly.models.items():
         onnx_model = export.sklearn_model(detector.model, inputs_count)
         rows = test.kind == kind
@@ -162,8 +164,10 @@ def main(
         gap = export.difference(native, export.run(onnx_model, test.x[rows])[1].ravel())
         file, digest = export.save(onnx_model, out, f"isolation_forest_{kind}")
         threshold = -anomaly.thresholds[kind] - detector.model.offset_  # in terms of decision_function
+        rows_train = train.kind == kind
         registry.append(entry(f"isolation_forest_{kind}", file, digest, manifest, commit, None, gap,
-                              "decision_function", threshold=float(threshold)))  # fmt: skip
+                              "decision_function", threshold=float(threshold), entity_kind=kind,
+                              reference=drift.reference(train.x[rows_train], data.FEATURES_V2)))  # fmt: skip
     result["onnx"] = {e["name"]: e["onnx_difference"] for e in registry}
     (out / "metrics.json").write_text(
         json.dumps(result, indent=1, sort_keys=True, default=float) + "\n", encoding="utf-8"
@@ -196,9 +200,13 @@ def timed(model, x: np.ndarray) -> dict:
     }
 
 
-def entry(name, file, digest, manifest, commit, scores, gap, output, threshold=None) -> dict:
+def entry(
+    name, file, digest, manifest, commit, scores, gap, output, *, threshold, reference, entity_kind=None
+) -> dict:
+    """What the control plane's registry takes (POST /api/v1/ml/models), less the file itself."""
     return {
-        "name": name, "file": file, "sha256": digest, "dataset": manifest["id"], "code_commit": commit,
+        "name": name, "version": 1, "file": file, "sha256": digest, "dataset": manifest["id"], "code_commit": commit,
+        "entity_kind": entity_kind, "reference": reference,
         "inputs": data.FEATURES_V2, "preprocessing": "log1p", "output": output,
         "classes": list(CLASSES) if output == "probabilities" else None, "threshold": threshold,
         "test_macro_f1": None if scores is None else scores["macro_f1"],

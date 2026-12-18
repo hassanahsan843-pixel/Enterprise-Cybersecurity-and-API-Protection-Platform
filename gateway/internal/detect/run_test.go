@@ -409,3 +409,65 @@ func TestReset(t *testing.T) {
 		t.Error("the same reset worked twice")
 	}
 }
+
+// Only what an active model flagged reaches the risk score, and at most 10 points of it.
+func TestModelSignals(t *testing.T) {
+	l := newLab(t)
+	if os.Getenv("TEST_PLATFORM_URL") == "" {
+		t.Skip("TEST_PLATFORM_URL is not set")
+	}
+	ctx := context.Background()
+	platform, err := pgx.Connect(ctx, os.Getenv("TEST_PLATFORM_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = platform.Close(context.Background()) })
+	register := func(name, state string) string {
+		var id string
+		content := []byte(name + uuid.NewString())
+		if err := platform.QueryRow(ctx, `INSERT INTO model_registry (name, version, sha256, content, output, inputs, classes, threshold,
+			dataset, code_commit, uploaded_by) VALUES ($1, 1, encode(sha256($2), 'hex'), $2, 'probabilities', '{denied_ratio}', '{normal,scanning}',
+			0.5, 'abcdef', 'test', 'someone') RETURNING id::text`, name, content).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		for _, next := range map[string][]string{"shadow": {"shadow"}, "active": {"shadow", "active"}}[state] {
+			if _, err := platform.Exec(ctx, `UPDATE model_registry SET state = $2, approved_by = 'another', reason = 'test' WHERE id = $1`, id, next); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return id
+	}
+	// Another test may have left a model active; there can be only one.
+	if _, err := platform.Exec(ctx, `UPDATE model_registry SET state = 'retired', reason = 'test' WHERE state = 'active'`); err != nil {
+		t.Fatal(err)
+	}
+	active, shadow := register("m_active_"+strconv.Itoa(int(time.Now().UnixNano()%1e9)), "active"), register("m_shadow_"+strconv.Itoa(int(time.Now().UnixNano()%1e9)), "shadow")
+	t.Cleanup(func() {
+		_, _ = platform.Exec(context.Background(), `UPDATE model_registry SET state = 'retired', reason = 'test' WHERE id IN ($1, $2)`, active, shadow)
+	})
+	window := time.Now().UTC().Truncate(time.Minute)
+	for _, p := range []struct {
+		model, who string
+		active     bool
+	}{{active, l.who, true}, {shadow, l.who + "-shadow", false}, {active, l.who + "-was-shadow", false}} {
+		if _, err := l.db.Exec(ctx, `INSERT INTO model_predictions (tenant_id, model_id, entity_kind, entity_id, window_start, score, label, flagged, active)
+			VALUES ($1, $2, 'user', $3, $4, 0.9, 'scanning', true, $5)`, l.tenant, p.model, p.who, window, p.active); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defer l.start()()
+	score := func(who string) (n int) {
+		if err := l.db.QueryRow(ctx, "SELECT coalesce(max(score), 0) FROM risk_scores WHERE entity_id = $1", who).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	l.until("a model signal in the risk score", func() bool { return score(l.who) > 0 })
+	if got := score(l.who); got != 9 {
+		t.Errorf("risk %d, want 9 (0.9 of the model's 10 points)", got)
+	}
+	time.Sleep(2 * settingsEvery)
+	if score(l.who+"-shadow") != 0 || score(l.who+"-was-shadow") != 0 {
+		t.Error("a prediction made in shadow changed a risk score")
+	}
+}

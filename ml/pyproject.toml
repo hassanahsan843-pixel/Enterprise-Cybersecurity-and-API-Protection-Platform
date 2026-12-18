@@ -2,18 +2,24 @@
 name = "aegis-ml"
 version = "0.1.0"
 requires-python = ">=3.13,<3.14"
+# What the scoring worker needs. Training needs the "train" group as well.
 dependencies = [
   "numpy==2.5.5",
+  "onnxruntime==1.32.0",
+  "confluent-kafka==2.16.2",
+  "psycopg[binary]==3.3.10",
+  "prometheus-client==0.27.0",
+]
+
+[dependency-groups]
+train = [
   "scikit-learn==1.10.0",
   "xgboost-cpu==3.4.1",
   "torch==2.16.0",
   "onnx==1.23.2",
-  "onnxruntime==1.32.0",
   "skl2onnx==1.21.0",
   "onnxmltools==1.17.0",
 ]
-
-[dependency-groups]
 dev = ["pytest", "jsonschema"]
 
 [tool.uv]

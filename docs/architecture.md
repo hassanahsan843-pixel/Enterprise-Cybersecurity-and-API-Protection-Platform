@@ -141,7 +141,12 @@ A scan with `"tool": "zap"` runs OWASP ZAP. ZAP reaches nothing but the scanner,
 
 `dev.py dataset` generates 14 days of labelled traffic from a seed, turns it into one row per client and minute with the gateway's own feature code, splits it by client, attack run and time, and fails on any leak it can detect. The result is a folder named by its content, with a report ([ADR 0016](adr/0016-ml-data.md)). Events carry the body size and a hash of the User-Agent for this; the text itself is never kept.
 
-`dev.py train` trains three models on that folder, compares each with our detection rules on the same events, and exports them as ONNX candidates with a registry. No model takes part in any decision yet ([ADR 0017](adr/0017-ml-models.md); [results](ml/evaluation-seed7.md)).
+`dev.py train` trains three models on that folder, compares each with our detection rules on the same events, and exports them as ONNX candidates with a registry. ([ADR 0017](adr/0017-ml-models.md); [results](ml/evaluation-seed7.md)).
+
+Live, `featurizer` computes the same rows from the event stream and publishes them to `features.v1`. `ml-worker` scores them with the models in the registry, checked by hash, and stores predictions. Its only networks are internal ones with Kafka and with the database.
+- **Shadow first:** a model is first used in shadow, where its predictions are recorded and count nowhere.
+- **Active:** once a second person approves it, the detector counts its flagged minutes in a risk category worth at most 10 points.
+- **Enforcement never waits for it** ([ADR 0018](adr/0018-ml-scoring.md)).
 
 ## Networks
 

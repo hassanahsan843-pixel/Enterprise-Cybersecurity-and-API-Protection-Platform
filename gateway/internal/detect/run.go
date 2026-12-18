@@ -31,13 +31,18 @@ const (
 	newAlertsPerHour = 200
 	worthSaving      = 20
 	lockID           = 0x61656769 // any constant: one detector works at a time
+	// After a restart, model signals this recent count again. Taking one twice
+	// changes nothing: a category keeps its strongest signal.
+	signalsBack = 5 * time.Minute
+	signalsMax  = 5000
 )
 
 var (
-	evicted  = promauto.NewCounter(prometheus.CounterOpts{Name: "aegis_detector_evicted_total", Help: "Identities forgotten because too many were active."})
-	findings = promauto.NewCounterVec(prometheus.CounterOpts{Name: "aegis_findings_total", Help: "Events that met a rule's threshold."}, []string{"rule"})
-	withheld = promauto.NewCounterVec(prometheus.CounterOpts{Name: "aegis_alerts_withheld_total", Help: "Alerts not created because the rule already had too many this hour."}, []string{"rule"})
-	delay    = promauto.NewHistogram(prometheus.HistogramOpts{Name: "aegis_detection_seconds", Help: "Time from the last event of a finding to its saved alert.", Buckets: []float64{.1, .25, .5, 1, 2, 5, 10, 60, 600}})
+	evicted      = promauto.NewCounter(prometheus.CounterOpts{Name: "aegis_detector_evicted_total", Help: "Identities forgotten because too many were active."})
+	findings     = promauto.NewCounterVec(prometheus.CounterOpts{Name: "aegis_findings_total", Help: "Events that met a rule's threshold."}, []string{"rule"})
+	withheld     = promauto.NewCounterVec(prometheus.CounterOpts{Name: "aegis_alerts_withheld_total", Help: "Alerts not created because the rule already had too many this hour."}, []string{"rule"})
+	modelSignals = promauto.NewCounter(prometheus.CounterOpts{Name: "aegis_model_signals_total", Help: "Flagged minutes of an approved model counted towards risk."})
+	delay        = promauto.NewHistogram(prometheus.HistogramOpts{Name: "aegis_detection_seconds", Help: "Time from the last event of a finding to its saved alert.", Buckets: []float64{.1, .25, .5, 1, 2, 5, 10, 60, 600}})
 )
 
 type Detector struct {
@@ -80,6 +85,7 @@ type session struct {
 
 	hot       map[Entity]bool // has a risk score
 	published time.Time       // when all scores were last sent to the gateways
+	signals   time.Time       // the newest model prediction already taken
 }
 
 type alertKey struct {
@@ -119,7 +125,8 @@ func (d *Detector) work(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	s := &session{db: db, engine: NewEngine(rules), next: map[int32]int64{}, pending: map[alertKey]*change{}, profilesSaved: time.Now(), hot: map[Entity]bool{}}
+	s := &session{db: db, engine: NewEngine(rules), next: map[int32]int64{}, pending: map[alertKey]*change{}, profilesSaved: time.Now(), hot: map[Entity]bool{},
+		signals: time.Now().Add(-signalsBack)}
 	if err := s.load(ctx, rules); err != nil {
 		return err
 	}
@@ -137,6 +144,9 @@ func (d *Detector) work(ctx context.Context) error {
 	for {
 		if time.Since(s.settingsRead) > settingsEvery {
 			if err := s.readSettings(ctx); err != nil {
+				return err
+			}
+			if err := s.readSignals(ctx); err != nil {
 				return err
 			}
 		}
@@ -383,6 +393,28 @@ func (s *session) readSettings(ctx context.Context) error {
 	s.engine.Settings, s.settingsRead = n, time.Now()
 	s.engine.ApplyResets()
 	return nil
+}
+
+// readSignals takes what approved models flagged since the last look. Only a
+// model that was active when it spoke counts; one in shadow is only recorded.
+func (s *session) readSignals(ctx context.Context) error {
+	rows, err := s.db.Query(ctx, `SELECT p.tenant_id::text, p.entity_kind, p.entity_id, m.name, p.score, p.window_start, p.created_at
+		FROM model_predictions p JOIN model_registry m ON m.id = p.model_id
+		WHERE p.flagged AND p.active AND m.state = 'active' AND p.created_at >= $1 ORDER BY p.created_at LIMIT $2`, s.signals, signalsMax)
+	if err != nil {
+		return err
+	}
+	var e Entity
+	var model string
+	var score float64
+	var window, created time.Time
+	_, err = pgx.ForEachRow(rows, []any{&e.Tenant, &e.Kind, &e.ID, &model, &score, &window, &created}, func() error {
+		s.engine.ModelSignal(e, model, score, window.Add(time.Minute))
+		modelSignals.Inc()
+		s.signals = created
+		return nil
+	})
+	return err
 }
 
 // save writes findings, scores and the position in one transaction: either all

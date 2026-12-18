@@ -115,10 +115,10 @@ All are candidates: none is used for any decision until a person approves it (G5
 
 | Model | File | SHA-256 | Largest ONNX difference | Microseconds a row, alone / in a batch |
 |---|---|---|---|---|
-| logistic_regression | `logistic_regression.onnx` | `f2ddaff072fcbb19…` | 5.2e-07 | 12.1 / 0.13 |
-| random_forest | `random_forest.onnx` | `a355f379c8faa309…` | 9.7e-07 | 18.7 / 6.26 |
-| xgboost | `xgboost.onnx` | `384a3ee1279a9b50…` | 2.4e-07 | 35.4 / 14.7 |
-| network_numpy | `network_numpy.onnx` | `7c77bd316aa39868…` | 1.2e-06 | 8.8 / 0.11 |
+| logistic_regression | `logistic_regression.onnx` | `f2ddaff072fcbb19…` | 5.2e-07 | 9.8 / 0.1 |
+| random_forest | `random_forest.onnx` | `a355f379c8faa309…` | 9.7e-07 | 26.4 / 6.53 |
+| xgboost | `xgboost.onnx` | `384a3ee1279a9b50…` | 2.4e-07 | 47.5 / 23.11 |
+| network_numpy | `network_numpy.onnx` | `7c77bd316aa39868…` | 1.2e-06 | 8.1 / 0.1 |
 | isolation_forest_user | `isolation_forest_user.onnx` | `9b9b501531c17ce0…` | 3.2e-07 | – |
 | isolation_forest_api_key | `isolation_forest_api_key.onnx` | `e59d28bf13843b00…` | 1.0e-07 | – |
 | isolation_forest_ip | `isolation_forest_ip.onnx` | `133bbe6f5c493d39…` | 2.9e-07 | – |

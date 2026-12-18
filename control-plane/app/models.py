@@ -1,12 +1,22 @@
 """Request and policy formats."""
 
 import ipaddress
+import json
 import re
 from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, RootModel, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    Base64Bytes,
+    BaseModel,
+    ConfigDict,
+    Field,
+    RootModel,
+    field_validator,
+    model_validator,
+)
 
 from app.catalogue import TESTS
 
@@ -470,3 +480,48 @@ class AlertUpdate(Strict):
         if (self.status == "closed") != (self.resolution is not None):
             raise ValueError("a resolution belongs to a closed alert, and only to that")
         return self
+
+
+# The inputs a model may ask for: the features the gateway computes (features.V2).
+FEATURES = (
+    "request_frequency", "failed_auth_ratio", "unique_endpoints", "avg_request_size", "unique_ips",
+    "denied_ratio", "mean_interval", "unusual_hour", "status_entropy", "distinct_user_agents",
+    "schema_violation_ratio", "distinct_object_ids", "id_sequentiality", "interval_cv",
+)  # fmt: skip
+MODEL_BYTES = 16 * 1024 * 1024
+
+
+class ModelIn(Strict):
+    """A registry entry written by training, with the ONNX file itself."""
+
+    name: Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
+    version: int = Field(ge=1)
+    sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    content: Annotated[Base64Bytes, Field(min_length=1, max_length=MODEL_BYTES)]
+    output: Literal["probabilities", "decision_function"]
+    entity_kind: Literal["user", "api_key", "ip"] | None = None
+    inputs: Annotated[list[Literal[*FEATURES]], Field(min_length=1, max_length=64)]
+    preprocessing: Literal["log1p"]
+    classes: (
+        Annotated[list[Annotated[str, Field(pattern=r"^[a-z_]{1,40}$")]], Field(max_length=20)] | None
+    ) = None
+    threshold: float = Field(allow_inf_nan=False)
+    dataset: Annotated[str, Field(pattern=r"^[0-9a-f]{6,64}$")]
+    code_commit: Annotated[str, Field(pattern=r"^([0-9a-f]{7,40}|unknown|dev|test)$")]
+    metrics: dict = Field(default_factory=dict)
+    reference: dict = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def consistent(self):
+        if self.output == "probabilities" and (not self.classes or "normal" not in self.classes):
+            raise ValueError("a classifier must name its classes, one of them normal")
+        if len(set(self.inputs)) != len(self.inputs):
+            raise ValueError("an input is listed twice")
+        if len(json.dumps(self.metrics)) + len(json.dumps(self.reference)) > 200_000:
+            raise ValueError("metrics and reference are too large")
+        return self
+
+
+class ModelStateIn(Strict):
+    state: Literal["shadow", "active", "retired"]
+    reason: Annotated[str, Field(min_length=10, max_length=1000)]

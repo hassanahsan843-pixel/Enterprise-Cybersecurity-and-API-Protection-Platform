@@ -326,6 +326,18 @@ func (g *Engine) ApplyResets() {
 	}
 }
 
+// ModelSignal counts a flagged minute of an approved model towards the client's
+// risk: score 0 to 1, in its own category, without a floor. Findings forgotten
+// by a person's reset stay forgotten.
+func (g *Engine) ModelSignal(e Entity, model string, score float64, at time.Time) {
+	if e.Kind == "endpoint" || !at.After(g.Settings.Reset[e]) {
+		return
+	}
+	rule := Rule{ID: "model:" + model, Category: ModelCategory, Strength: 100 * min(1, max(0, score))}
+	g.state(e).risk.apply(rule, at)
+	g.RiskChanged[e] = true
+}
+
 // Profile and Risk expose state for saving; the setters restore it.
 func (g *Engine) Profile(e Entity) Profile       { return g.state(e).profile }
 func (g *Engine) Risk(e Entity) Risk             { return g.state(e).risk }

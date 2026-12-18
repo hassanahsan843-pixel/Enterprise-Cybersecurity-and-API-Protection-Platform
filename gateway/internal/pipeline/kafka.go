@@ -24,6 +24,10 @@ type Topics struct{ Raw, Dead, Group string }
 
 var Standard = Topics{Raw: "events.raw.v1", Dead: "events.raw.v1.dlq", Group: "store"}
 
+// Features carries one row per client and minute to the scoring worker. Rows are
+// only useful while fresh, so they are kept a day.
+const Features = "features.v1"
+
 const day = 24 * time.Hour
 
 // Connect creates a client. It does not wait for the broker.
@@ -97,7 +101,7 @@ func Prepare() error {
 
 // Setup creates what is missing, so it can run again at any time.
 func Setup(ctx context.Context, admin *kadm.Client, t Topics, partitions int32, replicas int16) error {
-	for topic, keep := range map[string]time.Duration{t.Raw: 7 * day, t.Dead: 30 * day} {
+	for topic, keep := range map[string]time.Duration{t.Raw: 7 * day, t.Dead: 30 * day, Features: day} {
 		size := "1073741824" // per partition, so a flood cannot fill the disk
 		ms := fmt.Sprint(keep.Milliseconds())
 		made, err := admin.CreateTopic(ctx, partitions, replicas, map[string]*string{"retention.ms": &ms, "retention.bytes": &size}, topic)
@@ -114,6 +118,12 @@ func Setup(ctx context.Context, admin *kadm.Client, t Topics, partitions int32, 
 		kadm.NewACLs().Allow("User:processor").Topics(t.Raw).Operations(kadm.OpRead, kadm.OpDescribe),
 		kadm.NewACLs().Allow("User:processor").Topics(t.Dead).Operations(kadm.OpWrite, kadm.OpDescribe),
 		kadm.NewACLs().Allow("User:processor").Groups(t.Group).Operations(kadm.OpRead, kadm.OpDescribe),
+		// Features are computed from events; the scoring worker sees only features.
+		kadm.NewACLs().Allow("User:features").Topics(t.Raw).Operations(kadm.OpRead, kadm.OpDescribe),
+		kadm.NewACLs().Allow("User:features").Groups("features").Operations(kadm.OpRead, kadm.OpDescribe),
+		kadm.NewACLs().Allow("User:features").Topics(Features).Operations(kadm.OpWrite, kadm.OpDescribe),
+		kadm.NewACLs().Allow("User:ml").Topics(Features).Operations(kadm.OpRead, kadm.OpDescribe),
+		kadm.NewACLs().Allow("User:ml").Groups("ml").Operations(kadm.OpRead, kadm.OpDescribe),
 	} {
 		made, err := admin.CreateACLs(ctx, rule.AllowHosts().ResourcePatternType(kadm.ACLPatternLiteral))
 		if err != nil {

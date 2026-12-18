@@ -186,6 +186,21 @@ What the seed-7 results say, on 14,372 test rows (4 days):
 
 **These numbers describe our generator.** One feature alone separates each attack class, so they are an upper bound, not a measure of real detection.
 
+## Scoring
+
+| Test | Result |
+|---|---|
+| The whole attack suite with the featurizer and the scoring worker stopped | Passes: enforcement does not need machine learning |
+| From inside the scoring worker | Reaches Kafka and the database; not the gateway, Redis, Envoy, the control plane, Keycloak or the internet |
+| A model in shadow, with lab traffic | Minutes scored and stored, counted in no risk score; enforcement unchanged; bank B sees none of bank A's predictions |
+| A model file changed by one bit, not a model, or with the wrong number of inputs | Refused by the worker |
+| Stored bytes that do not match their hash | Refused by the database |
+| Activation without shadow, by the person who registered it, or with another model active | Refused by the API and again by the database |
+| Changing a registered model's file or threshold | Refused by the database |
+| A flagged minute of the active model | 0.9 adds 9 points to the risk score; alone it can never exceed 10; predictions made in shadow, and those from before a person's reset, add nothing |
+| Malformed feature rows | Each costs one row, not the worker |
+| Drift | Near zero for the same traffic, above 0.25 for a shifted input; computed only from 200 rows |
+
 ## Load
 
 The table was measured for G1. Single later runs at 200 requests per second, p50 / p95 through the gateway:

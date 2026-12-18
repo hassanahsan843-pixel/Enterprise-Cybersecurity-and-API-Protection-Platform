@@ -9,7 +9,12 @@ import (
 
 var weights = map[string]float64{
 	"authentication": 0.30, "authorization": 0.25, "traffic": 0.20, "request": 0.15, "reputation": 0.10,
+	// An approved model. It has no floor, so on its own it adds at most 10
+	// points: it can support what the rules find, never decide alone.
+	ModelCategory: 0.10,
 }
+
+const ModelCategory = "model"
 
 // Signal is the strongest recent finding of one kind.
 type Signal struct {
