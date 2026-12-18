@@ -2,10 +2,28 @@
 name = "aegis-ml"
 version = "0.1.0"
 requires-python = ">=3.13,<3.14"
-dependencies = []
+dependencies = [
+  "numpy==2.5.5",
+  "scikit-learn==1.10.0",
+  "xgboost-cpu==3.4.1",
+  "torch==2.16.0",
+  "onnx==1.23.2",
+  "onnxruntime==1.32.0",
+  "skl2onnx==1.21.0",
+  "onnxmltools==1.17.0",
+]
 
 [dependency-groups]
 dev = ["pytest", "jsonschema"]
 
 [tool.uv]
 package = false
+
+# CPU only: the GPU builds are gigabytes and of no use here.
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }

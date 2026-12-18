@@ -141,6 +141,8 @@ A scan with `"tool": "zap"` runs OWASP ZAP. ZAP reaches nothing but the scanner,
 
 `dev.py dataset` generates 14 days of labelled traffic from a seed, turns it into one row per client and minute with the gateway's own feature code, splits it by client, attack run and time, and fails on any leak it can detect. The result is a folder named by its content, with a report ([ADR 0016](adr/0016-ml-data.md)). Events carry the body size and a hash of the User-Agent for this; the text itself is never kept.
 
+`dev.py train` trains three models on that folder, compares each with our detection rules on the same events, and exports them as ONNX candidates with a registry. No model takes part in any decision yet ([ADR 0017](adr/0017-ml-models.md); [results](ml/evaluation-seed7.md)).
+
 ## Networks
 
 | Network | Members | Reachable from the host |

@@ -777,8 +777,8 @@ Delivered in three parts:
 | Part | Build items | State |
 |---|---|---|
 | G5a | 1 and 2. Features computed by the gateway's code for training and live use ([ADR 0016](adr/0016-ml-data.md)) | Complete |
-| G5b | 3 and 4 | Next |
-| G5c | 5 | |
+| G5b | 3 and 4. Every model compared with our rules on the same events; ONNX candidates ([ADR 0017](adr/0017-ml-models.md)) | Complete |
+| G5c | 5 | Next |
 
 ### G6: SOC dashboard
 

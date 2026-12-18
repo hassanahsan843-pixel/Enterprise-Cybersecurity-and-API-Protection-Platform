@@ -26,6 +26,7 @@ import (
 
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/auth"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/bundle"
+	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/detect"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/engine"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/events"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/features"
@@ -60,6 +61,13 @@ func main() {
 		// Events on standard input, rows on standard output; used to build datasets.
 		if err := features.Offline(os.Stdin, os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, "features:", err)
+			os.Exit(1)
+		}
+		return
+	case "rules":
+		// The built-in detection rules over past events: what a model is compared with.
+		if err := detect.Offline(os.Stdin, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "rules:", err)
 			os.Exit(1)
 		}
 		return

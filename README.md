@@ -11,7 +11,7 @@ An inline security platform for APIs. It sits between clients and backend servic
 | G2 | Identity, tenancy and policies | Complete |
 | G3 | Threat detection | Complete |
 | G4 | Vulnerability assessment | Complete |
-| G5 | Machine learning | Labelled data complete; models next |
+| G5 | Machine learning | Data and models complete; scoring in shadow mode next |
 | G6 | SOC dashboard | |
 | G7 | Production engineering | |
 

@@ -35,6 +35,7 @@ test-results/
 
 # Generated datasets: rebuilt from a seed, never committed
 ml/data/
+ml/models/
 
 # Local
 .claude/
