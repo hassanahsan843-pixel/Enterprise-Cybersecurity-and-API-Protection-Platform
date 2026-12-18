@@ -136,3 +136,9 @@ ul.top { list-style: none; padding: 0; margin: 0 0 12px; }
 ul.top li { padding: 2px 0; }
 button.link { background: none; border: 0; padding: 0; color: var(--accent); text-decoration: underline; font-family: var(--mono); font-size: 12.5px; }
 .wrap-text { white-space: pre-wrap; word-break: break-word; }
+
+/* Tabs */
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin-bottom: calc(var(--space) * 2); }
+.tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; }
+.tabs button.on { border-bottom-color: var(--accent); font-weight: 600; }
+.secret { font-family: var(--mono); background: var(--panel-2); padding: 8px; border: 1px dashed var(--warn); word-break: break-all; }

@@ -54,7 +54,16 @@ describe("navigation follows permissions", () => {
     expect(allowed(["events:read"]).map((p) => p.path)).toEqual(["/", "/traffic", "/search", "/events"]);
   });
   it("platform administrators see no tenant pages", () => {
-    expect(allowed(["tenants:read", "models:read"])).toEqual([]);
+    const platform = ["tenants:read", "tenants:write", "gateways:read", "models:read", "models:write", "platform-events:read"];
+    expect(allowed(platform).map((p) => p.group)).toEqual(["Platform", "Platform", "Platform"]);
+  });
+  it("analysts see no administration pages", () => {
+    const analyst = ["apis:read", "policies:read", "events:read", "credentials:read", "alerts:read", "rules:read",
+      "scans:read", "predictions:read", "incidents:read", "alerts:write", "incidents:write"];
+    const paths = allowed(analyst).map((p) => p.path);
+    expect(paths).not.toContain("/audit");
+    expect(paths).not.toContain("/tenants");
+    expect(paths).toContain("/identity"); // keys and revocations, read only
   });
 });
 
@@ -99,5 +108,31 @@ describe("incidents show evidence as text", () => {
     expect(container.textContent).toContain(hostile);
     // Someone else's proposal: this administrator may approve it.
     expect(screen.getByText("Reject")).toBeTruthy();
+  });
+});
+
+describe("administration pages show their data as text", () => {
+  const me = { subject: "me", email: "me@x", role: "security_admin", permissions: ["audit:read", "policies:read", "policies:write", "policies:approve"], tenant_id: "t", auth_time: "", csrf_token: "c" };
+  async function page(element: React.ReactNode, data: (url: string) => unknown) {
+    const { Session } = await import("./session");
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => new Response(JSON.stringify(data(String(url))), { status: 200 })));
+    return render(<Session.Provider value={me}><MemoryRouter>{element}</MemoryRouter></Session.Provider>);
+  }
+
+  it("the audit log", async () => {
+    const { Audit } = await import("./pages/Audit");
+    const entries = HOSTILE.map((h, i) => ({ id: `a${i}`, seq: i, occurred_at: "2026-12-18T10:00:00Z", actor: h, action: h, target_type: h, target_id: h, detail: { reason: h } }));
+    const { container } = await page(<Audit />, (url) => (url.includes("verify") ? { entries: 5, first_broken: null } : entries));
+    await waitFor(() => expect(screen.getByRole("table")).toBeTruthy());
+    noMarkup(container);
+    expect(container.textContent).toContain("<script>");
+  });
+
+  it("policies", async () => {
+    const { Policies } = await import("./pages/Policies");
+    const policies = HOSTILE.map((h, i) => ({ id: `p${i}`, name: h, version: 1, enabled: true, definition: { type: h, match: { path: h } }, content_hash: "ab".repeat(32), updated_at: "2026-12-18T10:00:00Z", created_by: h }));
+    const { container } = await page(<Policies />, () => policies);
+    await waitFor(() => expect(screen.getByRole("table")).toBeTruthy());
+    noMarkup(container);
   });
 });
