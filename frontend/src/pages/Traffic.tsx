@@ -52,7 +52,7 @@ export function Traffic() {
           </thead>
           <tbody>
             {rows.map((e) => (
-              <tr key={e.event_id} className="clickable" tabIndex={0} onClick={() => setOpen(e)} onKeyDown={(k) => k.key === "Enter" && setOpen(e)}>
+              <tr key={e.event_id} className="clickable" tabIndex={0} onClick={() => setOpen(e)} onKeyDown={(k) => { if (k.key === "Enter") { k.preventDefault(); setOpen(e); } }}>
                 <td>{time(e.occurred_at)}</td>
                 <td><Badge value={e.action} label={action(e.action)} /></td>
                 <td>{short(e.reason_code, 28)}</td>

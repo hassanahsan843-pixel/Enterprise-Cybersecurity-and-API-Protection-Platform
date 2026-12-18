@@ -397,12 +397,29 @@ def load() -> None:
     run("docker", "compose", "run", "--rm", "--no-deps", "load", "/scripts/gateway.js")
 
 
+def browser() -> None:
+    """The dashboard in a real browser, then its live view while 1,000 requests a second are offered."""
+    run("docker", "compose", "run", "--rm", "--build", "e2e")
+    offered = ["-e", "RATE=1000", "-e", "DURATION=120s", "-e", "ONLY=gateway"]
+    behind = ["docker", "compose", "run", "--rm", "--no-deps", *offered, "load", "/scripts/gateway.js"]
+    print("+", " ".join(behind), "(in the background)", flush=True)
+    load = subprocess.Popen(behind, cwd=ROOT)
+    try:
+        live = run("docker", "compose", "run", "--rm", "-e", "LIVE=1", "e2e", "--grep", "@live", check=False)
+    finally:
+        loaded = load.wait()
+    # Under this load k6 enforces only that no attack is allowed and no answer is wrong.
+    if live or loaded:
+        sys.exit(live or loaded)
+
+
 def e2e() -> None:
-    """A fresh platform: attacked, with dependencies stopped, then under load."""
+    """A fresh platform: attacked, with dependencies stopped, under load, then in a browser."""
     down()
     up()
     attack()
     load()
+    browser()
 
 
 def check() -> None:
@@ -430,6 +447,7 @@ STEPS = (
     dlq,
     dlq_replay,
     load,
+    browser,
     e2e,
     check,
 )

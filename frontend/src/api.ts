@@ -30,7 +30,12 @@ export function useCsrf(token: string) {
 async function detail(reply: Response): Promise<string> {
   try {
     const body = await reply.json();
-    return typeof body.detail === "string" ? body.detail : `Request failed (${reply.status})`;
+    if (typeof body.detail === "string") return body.detail;
+    // Validation errors: the field and the problem, as text.
+    if (Array.isArray(body.detail)) {
+      return body.detail.map((d: { loc?: unknown[]; msg?: unknown }) => `${(d.loc ?? []).slice(1).join(".")}: ${String(d.msg)}`).join("; ");
+    }
+    return `Request failed (${reply.status})`;
   } catch {
     return `Request failed (${reply.status})`;
   }
@@ -56,6 +61,18 @@ export async function send<T>(method: "POST" | "PUT" | "DELETE", path: string, b
   });
   if (!reply.ok) throw new ApiError(reply.status, await detail(reply));
   return reply.status === 204 ? null : (reply.json() as Promise<T>);
+}
+
+// A document sent as it is, such as an OpenAPI specification in YAML.
+export async function sendText<T>(path: string, text: string): Promise<T> {
+  const reply = await fetch(`${API}${path}`, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": text.trimStart().startsWith("{") ? "application/json" : "application/yaml", "X-CSRF-Token": csrf },
+    body: text,
+  });
+  if (!reply.ok) throw new ApiError(reply.status, await detail(reply));
+  return reply.json() as Promise<T>;
 }
 
 export function login() {

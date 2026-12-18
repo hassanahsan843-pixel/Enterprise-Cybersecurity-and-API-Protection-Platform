@@ -110,7 +110,8 @@ export function Policies() {
       )}
       {open && (
         <Drawer title={open.name} onClose={() => setOpen(null)}>
-          <Versions policy={open} done={list.reload} />
+          {/* The list's copy, so an activation shows at once. */}
+          <Versions policy={list.data?.find((p) => p.id === open.id) ?? open} done={list.reload} />
         </Drawer>
       )}
     </>

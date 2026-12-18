@@ -1,8 +1,10 @@
 import { useState } from "react";
-import { get } from "../api";
+import { get, send, sendText } from "../api";
 import { Status, Tile, useLoad } from "../components/ui";
-import { Json, Table, Tabs } from "../components/Table";
+import { Json, Table, Tabs, useAction } from "../components/Table";
 import { count, short, when } from "../format";
+import { can } from "../nav";
+import { useMe } from "../session";
 
 type Api = { id: string; name: string; upstream: string; owner_team: string | null; environment: string; classification: string; updated_at: string; discovery_until: string | null };
 type Drift = { documented: Route[]; undocumented: Route[] };
@@ -11,7 +13,78 @@ type Posture = { score: number; deductions: { reason: string; points: number; wh
 type Spec = { version: number; sha256: string; created_by: string; created_at: string };
 type Sensitive = Record<string, unknown>;
 
+function NewApi({ done }: { done: (api: Api) => void }) {
+  const upstreams = useLoad(() => get<{ name: string; host: string; port: number }[]>("/upstreams"), []);
+  const [name, setName] = useState("");
+  const [upstream, setUpstream] = useState("");
+  const [owner, setOwner] = useState("");
+  const [environment, setEnvironment] = useState("development");
+  const [classification, setClassification] = useState("internal");
+  const act = useAction();
+  const chosen = upstream || upstreams.data?.[0]?.name || "";
+  return (
+    <form className="panel" aria-label="Register an API" onSubmit={(e) => {
+      e.preventDefault();
+      void act.run(async () => {
+        const made = await send<Api>("POST", "/apis", { name, upstream: chosen, owner_team: owner || null, environment, classification });
+        if (made) done(made);
+      });
+    }}>
+      <h2>Register an API</h2>
+      <div className="toolbar">
+        <label>Name<input required maxLength={120} value={name} onChange={(e) => setName(e.target.value)} /></label>
+        <label>Backend
+          <select value={chosen} onChange={(e) => setUpstream(e.target.value)}>
+            {(upstreams.data ?? []).map((u) => <option key={u.name} value={u.name}>{u.name}</option>)}
+          </select>
+        </label>
+        <label>Owner team<input maxLength={120} value={owner} onChange={(e) => setOwner(e.target.value)} /></label>
+        <label>Environment
+          <select value={environment} onChange={(e) => setEnvironment(e.target.value)}>
+            {["development", "staging", "production"].map((v) => <option key={v}>{v}</option>)}
+          </select>
+        </label>
+        <label>Classification
+          <select value={classification} onChange={(e) => setClassification(e.target.value)}>
+            {["public", "internal", "confidential"].map((v) => <option key={v}>{v}</option>)}
+          </select>
+        </label>
+      </div>
+      <p className="muted">Backends are added by the platform's administrators. Gateways route to an API once it has a specification.</p>
+      <button className="primary" type="submit" disabled={act.busy || !chosen}>Register</button>
+      {act.error}
+    </form>
+  );
+}
+
+function ImportSpec({ api, done }: { api: Api; done: () => void }) {
+  const [text, setText] = useState("");
+  const [result, setResult] = useState<string | null>(null);
+  const act = useAction(done);
+  return (
+    <form aria-label="Import an OpenAPI specification" onSubmit={(e) => {
+      e.preventDefault();
+      void act.run(async () => {
+        const made = await sendText<{ version: number; endpoints: number }>(`/apis/${api.id}/import-openapi`, text);
+        setResult(`Imported as version ${made.version}, with ${made.endpoints} endpoints.`);
+        setText("");
+      });
+    }}>
+      <label className="muted">OpenAPI 3 document, JSON or YAML, at most 2 MB
+        <textarea rows={8} className="mono" spellCheck={false} required value={text} onChange={(e) => setText(e.target.value)} />
+      </label>
+      <div className="toolbar">
+        <label className="muted">or a file <input type="file" accept=".json,.yaml,.yml" onChange={async (e) => setText(await e.target.files?.[0]?.text() ?? "")} /></label>
+        <button className="primary" type="submit" disabled={act.busy || !text}>Import</button>
+      </div>
+      {result && <p className="ok" role="status">{result}</p>}
+      {act.error}
+    </form>
+  );
+}
+
 function ApiDetail({ api }: { api: Api }) {
+  const me = useMe();
   const [tab, setTab] = useState("posture");
   const posture = useLoad(() => get<Posture>(`/apis/${api.id}/posture`), [api.id]);
   const drift = useLoad(() => get<Drift>(`/apis/${api.id}/drift`), [api.id]);
@@ -64,17 +137,26 @@ function ApiDetail({ api }: { api: Api }) {
             { label: "At", value: (s) => when(s.created_at) },
           ]} />
       )}
+      {tab === "specs" && can(me.permissions, "apis:write") && (
+        <ImportSpec api={api} done={() => { specs.reload(); drift.reload(); posture.reload(); }} />
+      )}
     </section>
   );
 }
 
 export function Inventory() {
+  const me = useMe();
   const apis = useLoad(() => get<Api[]>("/apis"), []);
   const [open, setOpen] = useState<Api | null>(null);
+  const [adding, setAdding] = useState(false);
   return (
     <>
       <h1>API inventory</h1>
       <p className="muted">Every API this organisation registered, what its specification says, and what traffic shows.</p>
+      {can(me.permissions, "apis:write") && (
+        <div className="toolbar"><button aria-expanded={adding} onClick={() => setAdding(!adding)}>Register an API</button></div>
+      )}
+      {adding && <NewApi done={(made) => { setAdding(false); apis.reload(); setOpen(made); }} />}
       <Status loading={apis.loading} error={apis.error} />
       {apis.data && (
         <Table label="APIs" rowKey={(a) => a.id} rows={apis.data} onOpen={setOpen}

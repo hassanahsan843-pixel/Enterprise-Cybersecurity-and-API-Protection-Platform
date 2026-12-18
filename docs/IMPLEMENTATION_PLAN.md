@@ -800,7 +800,9 @@ Delivered in four parts:
 | G6a | 1 and 3. Dashboard served by the control plane under a strict page policy; overview, live traffic, events, threats ([ADR 0019](adr/0019-dashboard.md)) | Complete |
 | G6b | 2 and 4. OpenSearch with a mandatory tenant filter; incidents, chained evidence, response actions with a second person's approval ([ADR 0020](adr/0020-search-and-incidents.md)) | Complete |
 | G6c | 5 and 6. Policies, inventory, scanner, identity, tenants, ML analytics, reports, health, audit, settings, each shown only to roles allowed to read it | Complete |
-| G6d | 7 and the gate. Attack graph; Playwright workflow, accessibility checks, live view at 1,000 req/s | |
+| G6d | 7 and the gate. Attack graph from Postgres around one incident; Playwright workflow, hostile strings, low roles, WCAG 2.2 AA, live view under 1,000 req/s offered ([ADR 0021](adr/0021-attack-graph-and-browser-tests.md)) | Complete |
+
+**Gate result:** the workflow, hostile strings, low roles and accessibility pass. The live view stays stable while 1,000 req/s are offered. On the development laptop the gateways completed 770 to 820 req/s at that offer, so the section 11 throughput target remains open for G7. The optional Copilot was not built.
 
 ### G7: Production engineering
 

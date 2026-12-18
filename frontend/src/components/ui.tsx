@@ -59,8 +59,13 @@ export function Drawer({ title, onClose, children }: { title: string; onClose: (
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const dialog = ref.current;
+    // Back to where the reader was, such as the row that opened it.
+    const before = document.activeElement as HTMLElement | null;
     if (dialog && !dialog.open) dialog.showModal?.();
-    return () => dialog?.close?.();
+    return () => {
+      dialog?.close?.();
+      if (before?.isConnected) before.focus();
+    };
   }, []);
   return (
     <dialog ref={ref} className="drawer" aria-label={title} onClose={onClose} onCancel={onClose}>
