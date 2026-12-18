@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy import select
-from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError, InterfaceError, OperationalError
 
 from app import bundle, dashboard, inventory, scan_jobs
 from app.api import (
@@ -63,6 +63,15 @@ async def headers(request: Request, call_next):
     reply.headers["X-Frame-Options"] = "DENY"
     reply.headers["Referrer-Policy"] = "no-referrer"  # login addresses carry codes
     return reply
+
+
+@app.exception_handler(OperationalError)
+@app.exception_handler(InterfaceError)
+@app.exception_handler(OSError)
+async def unavailable(_: Request, e: Exception):
+    # The database or another dependency did not answer: a temporary state, not a fault.
+    log.warning("a dependency is unavailable: %s", type(e).__name__)
+    return JSONResponse({"detail": "Temporarily unavailable"}, 503, headers={"Retry-After": "5"})
 
 
 @app.exception_handler(IntegrityError)

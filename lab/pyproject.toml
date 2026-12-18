@@ -2,7 +2,8 @@
 name = "aegis-lab"
 version = "0.1.0"
 requires-python = ">=3.13,<3.14"
-dependencies = ["cryptography", "fastapi", "httpx", "pyjwt", "pyyaml", "uvicorn"]
+# uvloop and httptools: the lab bank must not be what a load test measures.
+dependencies = ["cryptography", "fastapi", "httptools", "httpx", "pyjwt", "pyyaml", "uvicorn", "uvloop"]
 
 [tool.uv]
 package = false

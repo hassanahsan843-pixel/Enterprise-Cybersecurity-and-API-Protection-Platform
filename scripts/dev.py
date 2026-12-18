@@ -347,6 +347,12 @@ def attack() -> None:
     simulate("degraded", "routes")
     run("docker", "compose", "start", "bank-b-customer", "routes")
     events_outage(simulate)
+    search_outage(simulate)
+    provider_outage()
+    run("docker", "compose", "stop", "postgres")
+    simulate("degraded", "postgres")
+    run("docker", "compose", "start", "postgres")
+    run("docker", "compose", "up", "-d", "--no-deps", "--wait", "postgres", "control-plane")
     run("docker", "compose", "stop", "redis")
     simulate("degraded", "redis")
     run("docker", "compose", "start", "redis")
@@ -382,6 +388,33 @@ def events_outage(simulate) -> None:
         simulate("degraded", "events-arrive", run_id)
 
 
+def search_outage(simulate) -> None:
+    """Stop search. Decisions and alerts go on; search catches up afterwards."""
+    run_id = token_hex(4)
+    run("docker", "compose", "stop", "opensearch")
+    simulate("degraded", "opensearch", run_id)
+    run("docker", "compose", "up", "-d", "--no-deps", "--wait", "opensearch")
+    simulate("degraded", "search-catches-up", run_id)
+
+
+def provider_outage() -> None:
+    """Stop the identity provider once an operator has logged in."""
+    drill = ["docker", "compose", "run", "--rm", "--no-deps", "-T", "simulator", "degraded", "keycloak"]
+    print("+", " ".join(drill), flush=True)
+    with subprocess.Popen(drill, cwd=ROOT, stdout=subprocess.PIPE, text=True) as simulator:
+        assert simulator.stdout
+        for line in simulator.stdout:
+            print(line, end="", flush=True)
+            if line.strip() == "READY":
+                run("docker", "compose", "stop", "keycloak")
+                break
+        for line in simulator.stdout:
+            print(line, end="", flush=True)
+    run("docker", "compose", "up", "-d", "--no-deps", "--wait", "keycloak")
+    if simulator.returncode:
+        sys.exit(f"the identity provider drill failed ({simulator.returncode})")
+
+
 def dlq() -> None:
     """List events that could not be processed. `dlq-replay` sends them through again."""
     run("docker", "compose", "run", "--rm", "--no-deps", "topics", "dlq")
@@ -395,6 +428,87 @@ def dlq_replay() -> None:
 def load() -> None:
     """Measure latency and throughput while mixing in attacks."""
     run("docker", "compose", "run", "--rm", "--no-deps", "load", "/scripts/gateway.js")
+
+
+def scrape(container: str, port: int) -> dict[str, float]:
+    """A container's Prometheus metrics, read from inside its own network namespace."""
+    text = subprocess.run(
+        ["docker", "run", "--rm", "--network", f"container:{container}", GO,
+         "wget", "-qO-", f"http://127.0.0.1:{port}/metrics"],
+        cwd=ROOT, check=True, capture_output=True, text=True,
+    ).stdout  # fmt: skip
+    values = {}
+    for line in text.splitlines():
+        if line and not line.startswith("#"):
+            name, _, value = line.rpartition(" ")
+            values[name] = float(value)
+    return values
+
+
+def quantiles(before: list[dict], after: list[dict], metric: str) -> str:
+    """Upper bounds of p50, p95 and p99 of a histogram over the run, across containers."""
+    buckets: dict[float, float] = {}
+    for old, new in zip(before, after, strict=True):
+        for name, value in new.items():
+            found = re.fullmatch(metric + r'_bucket\{le="([^"]+)"\}', name)
+            if found:
+                edge = float(found[1])
+                buckets[edge] = buckets.get(edge, 0) + value - old.get(name, 0)
+    edges = sorted(buckets)
+    total = buckets[edges[-1]] if edges else 0
+    if not total:
+        return "no samples"
+    said = []
+    for q in (0.5, 0.95, 0.99):
+        edge = next(e for e in edges if buckets[e] >= q * total)
+        said.append(f"p{round(q * 100)} <= {edge * 1000:g} ms")
+    return ", ".join(said) + f" ({total:.0f} samples)"
+
+
+def capacity() -> None:
+    """The load suite: eight kinds of traffic at about 1,000 requests a second (SCALE=0.5 halves it)."""
+    cpus, memory = subprocess.run(
+        ["docker", "info", "--format", "{{.NCPU}} {{.MemTotal}}"],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.split()
+    print(
+        f"machine: {cpus} CPUs and {int(memory) / 2**30:.0f} GiB for Docker, shared by k6 and the platform",
+        flush=True,
+    )
+    # Other work on the same machine changes the numbers: say how much there is.
+    usage = subprocess.run(
+        ["docker", "stats", "--no-stream", "--format", "{{.Name}} {{.CPUPerc}}"],
+        cwd=ROOT, check=True, capture_output=True, text=True,
+    ).stdout.splitlines()  # fmt: skip
+    others = [line.split() for line in usage if line and not line.startswith("aegis-")]
+    busy = sum(float(cpu.rstrip("%")) for _, cpu in others)
+    print(f"other containers: {len(others)}, using {busy:.0f}% of one CPU before the run", flush=True)
+    gateways = [("aegis-gateway-1", 9002), ("aegis-gateway-2", 9002)]
+    detector = [("aegis-detector-1", 9003)]
+    before = [scrape(*g) for g in gateways], [scrape(*d) for d in detector]
+    scale = [
+        "-e",
+        f"SCALE={os.environ.get('SCALE', '1')}",
+        "-e",
+        f"DURATION={os.environ.get('DURATION', '60s')}",
+    ]
+    code = run(
+        "docker", "compose", "run", "--rm", "--no-deps", *scale, "load", "/scripts/suite.js", check=False
+    )
+    time.sleep(5)  # let detection finish with the last events
+    after = [scrape(*g) for g in gateways], [scrape(*d) for d in detector]
+    print(
+        "gateway overhead (time in gateway logic):", quantiles(before[0], after[0], "aegis_decision_seconds")
+    )
+    print(
+        "detection delay (last event to saved alert):",
+        quantiles(before[1], after[1], "aegis_detection_seconds"),
+    )
+    if code:
+        sys.exit(code)
 
 
 def browser() -> None:
@@ -447,6 +561,7 @@ STEPS = (
     dlq,
     dlq_replay,
     load,
+    capacity,
     browser,
     e2e,
     check,
