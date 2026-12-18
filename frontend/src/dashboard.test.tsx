@@ -94,7 +94,10 @@ describe("incidents show evidence as text", () => {
       responses: [{ id: "r1", kind: "block_ip", target: hostile, minutes: 30, reason: hostile, state: "proposed", proposed_by: "someone", proposed_at: "2026-12-18T10:00:00Z", decided_by: null, decided_at: null, comment: null, result: null }],
     };
     vi.stubGlobal("fetch", vi.fn(async (url: string) =>
-      new Response(JSON.stringify(String(url).endsWith("/verify") ? { intact: true, entries: 5 } : incident), { status: 200 })));
+      new Response(JSON.stringify(
+        String(url).endsWith("/verify") ? { intact: true, entries: 5 }
+          : String(url).endsWith("/graph") ? { nodes: [], edges: [], truncated: false, window: null }
+            : incident), { status: 200 })));
     const me = { subject: "me", email: "me@x", role: "security_admin", permissions: ["incidents:read", "incidents:write", "responses:approve"], tenant_id: "t", auth_time: "", csrf_token: "c" };
     const { container } = render(
       <Session.Provider value={me}>
