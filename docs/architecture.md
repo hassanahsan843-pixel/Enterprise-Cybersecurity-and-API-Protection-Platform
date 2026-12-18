@@ -137,6 +137,10 @@ A scan with `"tool": "zap"` runs OWASP ZAP. ZAP reaches nothing but the scanner,
 | `PUT /issues/{key}/decision` | Accepts a risk or calls it a false alarm, with a reason, for up to a year |
 | `GET /report?format=html\|json\|sarif` | Score, issues, latest scans and what was not tested |
 
+## Data for machine learning
+
+`dev.py dataset` generates 14 days of labelled traffic from a seed, turns it into one row per client and minute with the gateway's own feature code, splits it by client, attack run and time, and fails on any leak it can detect. The result is a folder named by its content, with a report ([ADR 0016](adr/0016-ml-data.md)). Events carry the body size and a hash of the User-Agent for this; the text itself is never kept.
+
 ## Networks
 
 | Network | Members | Reachable from the host |
@@ -189,6 +193,7 @@ The control plane checks a policy against the imported specifications before act
 - The scanner tests business logic only for number ranges, and the use of third parties not at all. Severities are fixed per test.
 - Issues are joined by weakness number (CWE). Findings of one weakness with unrelated numbers stay apart.
 - The security score depends on how much the specification says, and its weights are judgement.
+- Training data is synthetic, and its attacks are easier to tell apart than real ones.
 - Risk thresholds are not calibrated until G5. Use monitor mode before enforcing them.
 - Flow limits start again from zero when Redis restarts, and count per caller, not per person.
 - Detection misses attackers who stay below every threshold or change address for each attempt.

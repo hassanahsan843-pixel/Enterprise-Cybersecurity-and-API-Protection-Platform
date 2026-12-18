@@ -28,6 +28,7 @@ import (
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/bundle"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/engine"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/events"
+	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/features"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/firewall"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/flow"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/owners"
@@ -55,6 +56,13 @@ func main() {
 		start = runDetector
 	case "topics":
 		start = pipeline.Prepare
+	case "features":
+		// Events on standard input, rows on standard output; used to build datasets.
+		if err := features.Offline(os.Stdin, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "features:", err)
+			os.Exit(1)
+		}
+		return
 	case "dlq":
 		start = pipeline.ShowDead
 	case "dlq replay":

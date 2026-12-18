@@ -33,6 +33,9 @@ test-results/
 *.tfstate.*
 .terraform/
 
+# Generated datasets: rebuilt from a seed, never committed
+ml/data/
+
 # Local
 .claude/
 .idea/

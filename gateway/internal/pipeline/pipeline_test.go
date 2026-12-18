@@ -54,6 +54,7 @@ func TestParse(t *testing.T) {
 		"unknown action": change("BLOCKED", "DELETED"), "bad reason": change("IP_BLOCKED", "x'; --"),
 		"bad tenant": change(`"tenant_id":null`, `"tenant_id":"1"`), "long path": change(`"path":"/"`, `"path":"`+strings.Repeat("a", 2000)+`"`),
 		"too large": change("{", "{"+strings.Repeat(" ", maxMessage)), "rule with content": change(`"latency_us":0`, `"latency_us":0,"rules":["x'; --"]`), "unknown kind": change(`"principal_kind":null`, `"principal_kind":"robot"`),
+		"negative size": change(`"latency_us":0`, `"latency_us":0,"request_bytes":-1`), "agent text": change(`"latency_us":0`, `"latency_us":0,"user_agent_hash":"Mozilla/5.0 (X11)"`),
 		"negative time": change(`"latency_us":0`, `"latency_us":-1`),
 	} {
 		_, err := Parse([]byte(bad))

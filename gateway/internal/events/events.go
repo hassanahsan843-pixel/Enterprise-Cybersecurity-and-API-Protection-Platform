@@ -3,6 +3,8 @@
 package events
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"strings"
 	"time"
 
@@ -33,8 +35,20 @@ type Event struct {
 	RequestID      string   `json:"request_id"`
 	GatewayID      string   `json:"gateway_id"`
 	LatencyUS      int64    `json:"latency_us"`
+	// For telling clients apart and measuring them, without keeping what they sent.
+	RequestBytes  *int64  `json:"request_bytes,omitempty"`
+	UserAgentHash *string `json:"user_agent_hash,omitempty"`
 	// Rules names firewall rules. Never what they matched, which may be secret.
 	Rules []string `json:"rules,omitempty"`
+}
+
+// AgentHash returns the start of the SHA-256 of a User-Agent header, or nil.
+func AgentHash(agent string) *string {
+	if agent == "" {
+		return nil
+	}
+	sum := sha256.Sum256([]byte(agent))
+	return Ptr(hex.EncodeToString(sum[:8]))
 }
 
 // Ptr returns nil for an empty string.

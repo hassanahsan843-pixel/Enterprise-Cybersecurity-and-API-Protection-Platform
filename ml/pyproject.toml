@@ -1,0 +1,11 @@
+[project]
+name = "aegis-ml"
+version = "0.1.0"
+requires-python = ">=3.13,<3.14"
+dependencies = []
+
+[dependency-groups]
+dev = ["pytest", "jsonschema"]
+
+[tool.uv]
+package = false

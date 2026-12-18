@@ -218,6 +218,7 @@ func (p *Processor) watchLag(ctx context.Context) {
 var (
 	reasonCode = regexp.MustCompile(`^[A-Z_]{1,64}$`)
 	ruleID     = regexp.MustCompile(`^[0-9]{1,10}$`)
+	agentHash  = regexp.MustCompile(`^[0-9a-f]{16}$`)
 	principals = []string{"user", "api_key", "backend"}
 	allowedSet = map[string][]string{
 		"event_type": {"REQUEST_ALLOWED", "PROTOCOL_VIOLATION", "UNKNOWN_ENDPOINT", "AUTHENTICATION_FAILURE", "AUTHORIZATION_FAILURE",
@@ -275,6 +276,12 @@ func Parse(data []byte) (e events.Event, err error) {
 	}
 	if len(e.Rules) > 20 || slices.ContainsFunc(e.Rules, func(id string) bool { return !ruleID.MatchString(id) }) {
 		return e, errors.New("invalid rules")
+	}
+	if e.RequestBytes != nil && *e.RequestBytes < 0 {
+		return e, errors.New("invalid request_bytes")
+	}
+	if e.UserAgentHash != nil && !agentHash.MatchString(*e.UserAgentHash) {
+		return e, errors.New("invalid user_agent_hash")
 	}
 	if e.LatencyUS < 0 {
 		return e, errors.New("invalid latency_us")
