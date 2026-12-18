@@ -352,6 +352,7 @@ class ScanIdentity(Strict):
 
 class ScanIn(Strict):
     api_id: UUID
+    tool: Literal["aegis", "zap"] = "aegis"
     route: Literal["direct", "gateway"] = "direct"
     # Without this, only GET requests are sent.
     allow_writes: bool = False
@@ -390,12 +391,31 @@ class Evidence(Strict):
     fields: list[Annotated[str, Field(pattern=r"^[A-Za-z0-9_.-]{1,64}$")]] = Field([], max_length=20)
 
 
+class ZapDetail(Strict):
+    title: Annotated[str, Field(pattern=r"^[A-Za-z0-9 ,.()/&:_-]{1,120}$")]
+    severity: Literal["HIGH", "MEDIUM", "LOW", "INFO"]
+    cwe: Annotated[int, Field(ge=1, le=99_999)] | None
+
+
 class FindingIn(Strict):
-    test: TestName
+    test: TestName | Annotated[str, Field(pattern=r"^zap-[0-9]{1,9}$")]
     method: Verb
     path: ReportedPath
     confirmed: bool
     evidence: Evidence
+    detail: ZapDetail | None = None
+
+    @model_validator(mode="after")
+    def only_zap_describes_itself(self):
+        if (self.detail is not None) != self.test.startswith("zap-"):
+            raise ValueError("a detail belongs to findings of ZAP, and only to those")
+        return self
+
+
+class IssueDecisionIn(Strict):
+    decision: Literal["accepted", "false_positive"]
+    reason: Annotated[str, Field(min_length=10, max_length=1000)]
+    days: int = Field(ge=1, le=365)
 
 
 class CoverageIn(Strict):
@@ -418,7 +438,14 @@ class ScanFinish(Strict):
     state: Literal["done", "failed"]
     reason: (
         Literal[
-            "BUDGET_SPENT", "NOT_PROVEN", "TARGET_REFUSED", "UNREACHABLE", "LOST_CONTACT", "SCANNER_ERROR"
+            "BUDGET_SPENT",
+            "NOT_PROVEN",
+            "TARGET_REFUSED",
+            "UNREACHABLE",
+            "LOST_CONTACT",
+            "SCANNER_ERROR",
+            "ZAP_UNAVAILABLE",
+            "ZAP_FAILED",
         ]
         | None
     ) = None

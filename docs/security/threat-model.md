@@ -66,6 +66,10 @@ Anonymous internet client; authenticated customer; malicious or careless tenant 
 | T48 | Disclosure | Test logins are stolen from the database | Encrypted, deleted when the scan ends | Proven |
 | T49 | Tampering | A hostile backend puts text into reports | Only test names, status codes and field names in strict formats are accepted | Proven |
 | T50 | Repudiation | An attacker hides by posing as the scanner | Scan traffic has no privileges and raises alerts like any other | By design |
+| T51 | Elevation | ZAP sends attacks to systems or methods outside the scan | ZAP reaches only the scanner's forwarder, which applies proof, budget, methods and stop | Proven |
+| T52 | Disclosure | ZAP keeps one tenant's replies or logins for another | It never sees logins; its session is replaced before and after each scan, in memory only | Proven by test; ZAP itself is trusted for this |
+| T53 | Tampering | A backend puts text into reports through ZAP's alerts | Only plugin number, plain title, risk, CWE, method and path are taken; reports escape everything and run no scripts | Proven |
+| T54 | Repudiation | A risk is accepted quietly, or for ever | Reason required, at most a year, audited, ends by itself, still counted in the score | Proven |
 
 ## Accepted limits
 

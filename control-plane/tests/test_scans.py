@@ -137,6 +137,17 @@ async def test_withdrawing_permission_ends_everything(tenant, admin):
     reply = await scanner(f"/scans/{scan}/progress", {"tenant_id": tenant, "requests": 1})
     assert reply.json() == {"continue": False}
     assert (await start(admin, api)).status_code == 409
+    kept = (await admin.get(f"{B}/scans/{scan}")).json()
+    assert (kept["state"], kept["reason"]) == ("cancelled", "WITHDRAWN"), "results are evidence"
+
+
+async def test_permission_withdrawn_while_a_scan_is_requested(tenant, admin):
+    api, _ = await target(admin)
+    scan = (await start(admin, api)).json()["id"]
+    async with db.tenant_tx(UUID(tenant)) as c:
+        await c.execute(scan_targets.delete())
+    assert await claim(tenant) is None
+    assert (await admin.get(f"{B}/scans/{scan}")).json()["reason"] == "WITHDRAWN"
 
 
 async def test_cancel_and_emergency_stop(tenant, admin):

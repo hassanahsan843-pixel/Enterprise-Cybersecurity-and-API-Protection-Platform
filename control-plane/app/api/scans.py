@@ -55,11 +55,13 @@ async def approve_target(body: TargetIn, op: Writer):
 
 @router.delete("/scan-targets/{name}", status_code=204)
 async def withdraw_target(name: str, op: Writer) -> None:
-    """Also deletes this backend's scans and findings."""
+    """Stops this backend's scans. What they found stays."""
     async with tenant_tx(op.tenant_id) as c:
         gone = delete(scan_targets).where(scan_targets.c.upstream == name).returning(scan_targets.c.upstream)
         if not (await c.execute(gone)).first():
             raise HTTPException(404)
+        active = update(scans).where(scans.c.upstream == name, scans.c.state.in_(ACTIVE))
+        await c.execute(active.values(**ended("cancelled", "WITHDRAWN")))
         await audit(c, op, "scan-target.withdraw", "upstream", name)
 
 
@@ -105,7 +107,17 @@ async def list_scans(op: Reader):
 async def _findings(c, scan_id: UUID) -> list[dict]:
     rows = (await c.execute(select(findings).where(findings.c.scan_id == scan_id))).mappings()
     found = [catalogue.describe(dict(r)) for r in rows]
-    return sorted(found, key=lambda f: (-f["confirmed"], -f["score"], f["path"], f["method"], f["test"]))
+    return sorted(
+        found,
+        key=lambda f: (
+            -f["confirmed"],
+            catalogue.SEVERITIES.index(f["severity"]),
+            -(f["score"] or 0),
+            f["path"],
+            f["method"],
+            f["test"],
+        ),
+    )
 
 
 async def _scan(c, scan_id: UUID) -> dict:
@@ -125,13 +137,18 @@ async def get_scan(scan_id: UUID, op: Reader):
 
 @router.get("/scans/{scan_id}/comparison")
 async def compare(scan_id: UUID, other: UUID, op: Reader):
-    """Confirmed findings of two scans of one API, such as direct and through the gateway."""
+    """Findings of two scans of one API, such as direct and through the gateway, or by
+    our scanner and ZAP. Our guesses are left out; ZAP confirms almost nothing, so its are not."""
     async with tenant_tx(op.tenant_id) as c:
         a, b = await _scan(c, scan_id), await _scan(c, other)
         if a["api_id"] != b["api_id"] or {a["state"], b["state"]} != {"done"}:
             raise HTTPException(409, "Compare two finished scans of the same API")
         first, second = [
-            {(f["test"], f["method"], f["path"]): f for f in await _findings(c, s["id"]) if f["confirmed"]}
+            {
+                (f["test"], f["method"], f["path"]): f
+                for f in await _findings(c, s["id"])
+                if f["confirmed"] or s["tool"] == "zap"
+            }
             for s in (a, b)
         ]
     return {

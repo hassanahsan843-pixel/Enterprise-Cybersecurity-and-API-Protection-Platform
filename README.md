@@ -2,7 +2,7 @@
 
 An inline security platform for APIs. It sits between clients and backend services, decides whether each request is allowed, blocked or challenged, and gives security teams the tools to investigate.
 
-> **Status: gateway, policies and operator login working, attacks detected and answered, backends scanned for weaknesses (G4, in progress).** It blocks real attacks against a bundled, deliberately vulnerable bank. It has had no independent review. Not for use with real systems; see [SECURITY.md](SECURITY.md).
+> **Status: gateway, policies and operator login working, attacks detected and answered, backends scanned for weaknesses with reports (G4).** It blocks real attacks against a bundled, deliberately vulnerable bank. It has had no independent review. Not for use with real systems; see [SECURITY.md](SECURITY.md).
 
 | Generation | Scope | State |
 |---|---|---|
@@ -10,7 +10,7 @@ An inline security platform for APIs. It sits between clients and backend servic
 | G1 | Core gateway | Complete |
 | G2 | Identity, tenancy and policies | Complete |
 | G3 | Threat detection | Complete |
-| G4 | Vulnerability assessment | Inventory, security score and scanner complete; reports next |
+| G4 | Vulnerability assessment | Complete |
 | G5 | Machine learning | |
 | G6 | SOC dashboard | |
 | G7 | Production engineering | |

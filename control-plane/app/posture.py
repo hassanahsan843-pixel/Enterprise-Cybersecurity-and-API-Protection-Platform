@@ -10,6 +10,7 @@ from app.compatibility import covers, resolve
 
 # points for each case, the most for all of them, and the remedy
 WEIGHTS = {
+    "serious weakness proven by a scan": (10, 40, "See the issues of this API"),
     "undocumented endpoint on the backend": (10, 30, "Document it and add a policy, or remove it"),
     "anyone may change data": (15, 30, "Require a login, or make sure this is intended"),
     "object in the path, but no ownership rule": (10, 30, "Add `bind` to the authorization policy"),
@@ -64,9 +65,11 @@ def _silent(doc: dict, method: str, path: str) -> bool:
     return any(not media.get("schema") for r in good for media in r.get("content", {"": {}}).values())
 
 
-def score(doc: dict, endpoints: list[dict], policies: list[dict], shadows: list[dict]) -> dict:
+def score(doc: dict, endpoints: list[dict], policies: list[dict], shadows: list[dict], issues=()) -> dict:
     """`endpoints` come from `inventory.drift`, `policies` are the ones in force."""
     cases: dict[str, list[str]] = {name: [] for name in WEIGHTS}
+    for i in issues:
+        cases["serious weakness proven by a scan"].append(f"{i['title']}: {i['method']} {i['path']}")
     for s in shadows:
         cases["undocumented endpoint on the backend"].append(
             f"{', '.join(s['methods']) or 'any'} {s['template']}"

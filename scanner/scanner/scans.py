@@ -9,6 +9,7 @@ import httpx
 from scanner.checks import Scan
 from scanner.session import Callbacks, Session, Stop, prove
 from scanner.targets import Refused, Targets
+from scanner.zap import Zap
 
 log = logging.getLogger("scanner")
 
@@ -22,6 +23,7 @@ class Runner:
     callbacks: Callbacks | None
     beat: Callable[[], None]
     pause: float = 0.05
+    zap: Zap | None = None
 
     def next(self) -> bool:
         job = self.control.post("/internal/v1/scanner/scans").raise_for_status().json()
@@ -42,7 +44,7 @@ class Runner:
 
         budget, writes = job["max_requests"], job["allow_writes"]
         session = Session(self.backends, "", job["host"], budget, writes, report, self.pause)
-        scan, state, reason = None, "done", None
+        findings, coverage, state, reason = [], [], "done", None
         try:
             direct = f"http://{self.targets.address(job['host'])}:{job['port']}"
             # Always asked directly: the gateway must not be able to vouch for it.
@@ -51,9 +53,15 @@ class Runner:
             through = job["route"] == "gateway"
             session.base = self.gateway if through else direct
             session.host = job["virtual_host"] if through else job["host"]
-            scan = Scan(job, session, self.callbacks)
-            scan.run()
-            reason = "BUDGET_SPENT" if scan.spent else None
+            if job["tool"] == "zap":
+                if not self.zap:
+                    raise Stop("ZAP_UNAVAILABLE")
+                findings, spent = self.zap.run(job, session)
+            else:
+                scan = Scan(job, session, self.callbacks)
+                scan.run()
+                findings, coverage, spent = list(scan.findings.values()), scan.coverage, scan.spent
+            reason = "BUDGET_SPENT" if spent else None
         except Refused:
             state, reason = "failed", "TARGET_REFUSED"
         except Stop as e:
@@ -66,7 +74,7 @@ class Runner:
             state, reason = "failed", "SCANNER_ERROR"
         body = {
             "tenant_id": job["tenant_id"], "state": state, "reason": reason, "requests": session.sent,
-            "findings": list(scan.findings.values()) if scan else [], "coverage": scan.coverage if scan else [],
+            "findings": findings, "coverage": coverage,
         }  # fmt: skip
         reply = self.control.post(f"{me}/finish", json=body)
         if reply.status_code != 404:  # cancelled just now

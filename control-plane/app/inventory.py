@@ -15,7 +15,7 @@ from sqlalchemy import func, insert, select, update
 from sqlalchemy.dialects.postgresql import insert as upsert
 from sqlalchemy.exc import DBAPIError
 
-from app import posture
+from app import issues, posture
 from app.db import platform_tx, tenant_tx
 from app.in_force import IN_FORCE
 from app.models import ScanResult
@@ -141,7 +141,7 @@ async def document(c, api_id) -> dict | None:
     return (await c.execute(latest.order_by(specifications.c.version.desc()).limit(1))).scalar()
 
 
-async def assess(c, api_id) -> dict:
+async def assess(c, api_id, found_issues: list[dict] | None = None) -> dict:
     doc = await document(c, api_id)
     if not doc:
         reason = {
@@ -154,7 +154,12 @@ async def assess(c, api_id) -> dict:
         return {"score": 0, "deductions": [reason]}
     found = await drift(c, api_id)
     policies = [p["definition"] for p in (await c.execute(IN_FORCE)).mappings()]
-    return posture.score(doc, found["documented"], policies, found["undocumented"])
+    if found_issues is None:
+        found_issues = await issues.of_api(c, api_id)
+    # Accepting a risk does not make it smaller, so it still counts.
+    proven = [i for i in found_issues if i["confirmed"] and i["status"] in ("open", "accepted")]
+    serious = [i for i in proven if i["severity"] in ("CRITICAL", "HIGH") and i["owasp"] != "API9"]
+    return posture.score(doc, found["documented"], policies, found["undocumented"], serious)
 
 
 async def snapshot(tenant_id) -> None:

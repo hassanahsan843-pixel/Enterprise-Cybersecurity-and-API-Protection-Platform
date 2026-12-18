@@ -39,17 +39,17 @@ def people(bank: str) -> dict:
     }
 
 
-def start(who: httpx.Client, api: str, bank: str, route: str) -> httpx.Response:
-    body = {"api_id": api, "route": route, "allow_writes": True, "identities": people(bank)}
+def start(who: httpx.Client, api: str, bank: str, route: str, **more) -> httpx.Response:
+    body = {"api_id": api, "route": route, "allow_writes": True, "identities": people(bank)} | more
     return who.post("/scans", json=body)
 
 
-def finished(who: httpx.Client, scan: str) -> dict:
+def finished(who: httpx.Client, scan: str, seconds: int = 240) -> dict:
     def done():
         result = who.get(f"/scans/{scan}").raise_for_status().json()
         return result if result["state"] not in ("queued", "running") else None
 
-    return wait_until(done, seconds=240, what="the scan")
+    return wait_until(done, seconds=seconds, what="the scan")
 
 
 def where(finding: dict) -> str:
@@ -138,6 +138,48 @@ def score(report, upstream: str, result: dict) -> None:
     report(f"Scan of {upstream}", missed, note)
 
 
+def zap(report, who: httpx.Client, upstream: str, api: str) -> None:
+    """OWASP ZAP on the same backend. What it misses is printed, and is not a failure."""
+    started = start(who, api, upstream[:6], "direct", tool="zap", max_requests=5000)
+    result = finished(who, started.raise_for_status().json()["id"], 900)
+    problems = [] if result["state"] == "done" else [f"{result['state']} {result['reason']}"]
+    note = f"{result['requests']} requests, {len(result['findings'])} findings, ended by {result['reason'] or 'itself'}"
+    report(f"ZAP scan of {upstream}", problems, note)
+    for f in result["findings"]:
+        print(f"      {f['severity']:<7} {f['title']:<45} {where(f)} confirmed={f['confirmed']}")
+    if upstream not in PLANTED or problems:
+        return
+    here = {(f["test"], where(f)) for f in result["findings"]}
+    issues = who.get(f"/apis/{api}/issues").raise_for_status().json()
+    both = 0
+    for p in PLANTED[upstream]:
+        # The platform joined the findings of both, so its list says who found what.
+        hit = any(
+            where(i) == p["at"] and p["test"] in i["tests"] and any((t, p["at"]) in here for t in i["tests"])
+            for i in issues
+        )
+        both += hit
+        print(f"      {'ZAP too ' if hit else 'only we '} {p['owasp']:<6} {p['what']}")
+    print(f"      ZAP found {both} of {len(PLANTED[upstream])} planted weaknesses")
+
+
+def reports(report, who: httpx.Client, api: str) -> None:
+    """The three reports agree with the list of issues."""
+    issues = who.get(f"/apis/{api}/issues").raise_for_status().json()
+    got = {f: who.get(f"/apis/{api}/report", params={"format": f}) for f in ("html", "json", "sarif")}
+    problems = [f"{f}: {r.status_code}" for f, r in got.items() if r.status_code != 200]
+    if not problems:
+        unfixed = {i["key"] for i in issues if i["status"] != "fixed"}
+        listed = got["sarif"].json()["runs"][0]["results"]
+        if {r["partialFingerprints"]["aegisIssue/v1"] for r in listed} != unfixed:
+            problems.append("SARIF lists other issues")
+        if got["html"].text.count("<article") != len(unfixed):
+            problems.append("HTML lists other issues")
+        if {i["key"] for i in got["json"].json()["issues"]} != {i["key"] for i in issues}:
+            problems.append("JSON lists other issues")
+    report("Reports as HTML, JSON and SARIF", problems, f"{len(issues)} issues")
+
+
 def main(report) -> None:
     clients = {bank: operator(f"{bank}-admin") for bank in ("bank-a", "bank-b")}
     results: dict[tuple, dict] = {}
@@ -174,3 +216,6 @@ def main(report) -> None:
         for f in gateway["findings"]:
             print(f"      left: {f['severity']:<7} {f['test']:<20} {where(f)} confirmed={f['confirmed']}")
     emergency_stop(report, clients["bank-a"], apis["bank-a-customer"])
+    for upstream in ("bank-a-customer", "bank-b-customer"):
+        zap(report, clients[upstream[:6]], upstream, apis[upstream])
+    reports(report, clients["bank-a"], apis["bank-a-customer"])

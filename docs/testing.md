@@ -113,7 +113,26 @@ The vulnerable bank has 15 planted weaknesses, listed in [`planted.yaml`](../lab
 | Secured bank, directly | | None |
 | Secured bank, through the gateway | | None |
 
-**15 of 15 does not mean that it finds everything.** The same people planted the weaknesses and wrote the tests, so this only shows that each test works. An independent comparison with OWASP ZAP follows in G4c.
+**15 of 15 does not mean that it finds everything.** The same people planted the weaknesses and wrote the tests, so this only shows that each test works.
+
+OWASP ZAP, run under the same limits, is the independent view:
+
+| ZAP scan, directly | Result |
+|---|---|
+| Vulnerable bank, customer API, about 2,900 requests | 1 of 12 planted weaknesses (the stack trace in errors); also a missing `X-Content-Type-Options` header, which we do not test |
+| Secured bank, customer API, about 2,900 requests | Nothing; it refuses direct requests |
+
+ZAP cannot compare identities, so it misses the authorization flaws that make up most of the list. Its results are printed by `simulator scan`; a miss by ZAP does not fail the check.
+
+| Test | Result |
+|---|---|
+| ZAP sends `POST`, `PUT`, `DELETE`, `TRACE` and unknown methods without permission | Refused by the forwarder; nothing reaches the bank |
+| ZAP sets its own login, cookie or host | Replaced |
+| Unusual paths such as `/a//../%2e%2e/b` | Arrive unchanged |
+| A ZAP scan exceeds its budget | Stopped, and marked incomplete |
+| Text from the backend in ZAP's alerts | Not taken over |
+| The three reports | List the same issues; HTML has no script, link or image; SARIF matches the official schema |
+| A finding judged again by a later scan | Fixed only if that scan could test that place |
 
 Through the gateway some findings remain, in both banks: the lab has no rate limit for profile updates, for freezing accounts and for most reads. They are true, and left in as an example. The secured bank refuses direct requests altogether, so few tests can judge there. Through the gateway, the tests of object access, roles, logins and forged tokens all had a working control.
 
@@ -161,6 +180,8 @@ Up to 500 requests per second the gateway adds about 2 ms at the median and 3 ms
 | Attack test | A reply too large to inspect was refused but recorded as allowed | Recorded as `RESPONSE_TOO_LARGE` or `RESPONSE_INCOMPLETE` |
 | Attack test | The processor rejected events about broken HTTP framing, whose fields are empty | Fixed, and the event recovered from the dead letter topic |
 | Attack test | The processor refused events about backends, a kind it did not know | Fixed, and all 18 events recovered from the dead letter topic |
+| Attack test | The scan page failed for ZAP findings, which have no CVSS score | Sorted by severity first |
+| Review | Withdrawing the permission to scan deleted all findings, the evidence for issues | Running scans stop; results stay |
 | Unit test | Testing a permitted update replaced a customer's email address with a dummy value | Values that are there already are written back |
 | Review | The secured bank passed partly because the scanner had no second customer to try | Both exist now, and a core test that cannot judge fails the check |
 | Attack test | An endpoint documented by a second API on the same backend was reported as undocumented | Every specification for that backend counts |
