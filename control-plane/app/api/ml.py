@@ -142,7 +142,7 @@ async def list_predictions(
     ):
         if value is not None:
             q = q.where(column == value)
-    async with tenant_tx(op.tenant) as c:
+    async with tenant_tx(op.tenant_id) as c:
         return (await c.execute(q)).mappings().all()
 
 
@@ -172,5 +172,5 @@ async def shadow_report(op: Analyst, hours: Annotated[int, Query(ge=1, le=168)] 
         .where(predictions.c.window_start >= since)
         .group_by(models.c.name, models.c.version, models.c.state)
     )
-    async with tenant_tx(op.tenant) as c:
+    async with tenant_tx(op.tenant_id) as c:
         return (await c.execute(q)).mappings().all()

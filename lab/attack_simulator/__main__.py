@@ -217,7 +217,8 @@ def operator_login() -> None:
     good = login.Browser()
     callback = good.sign_in("bank-a-analyst")
     cookie = good.http.cookies.get("aegis_login")
-    page = good.open(callback)
+    page = good.open(callback)  # ends on the dashboard's page
+    me = good.open(f"{login.CONTROL}/auth/me") if page.status_code == 200 else page
     codes = {}
     late = login.Browser()
     late.http.cookies.set("aegis_login", cookie)
@@ -248,8 +249,8 @@ def operator_login() -> None:
     }
     if http.post(f"{login.PROVIDER}/realms/aegis/protocol/openid-connect/token", data=form).is_success:
         problems.append("password grant is open")
-    if page.status_code != 200 or page.json()["role"] != "security_analyst":
-        problems.append(f"a correct login failed: {page.status_code}")
+    if me.status_code != 200 or me.json()["role"] != "security_analyst":
+        problems.append(f"a correct login failed: {me.status_code}")
     report("Operator login (password, code, invitation)", problems, "only the full login works")
 
     # Another login: Keycloak itself dropped the one whose code was used twice.

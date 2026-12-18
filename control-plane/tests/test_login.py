@@ -74,7 +74,7 @@ async def test_login_and_logout(provider, tenant):
     await invite(provider.identity["email"], tenant)
     async with client() as c:
         query, reply = await finish_login(c, provider)
-        assert reply.status_code == 303
+        assert reply.status_code == 303 and reply.headers["location"] == "/"  # the dashboard
         assert query["code_challenge_method"] == "S256" and query["prompt"] == "login"
         cookie = next(v for v in reply.headers.get_list("set-cookie") if v.startswith(security.COOKIE))
         assert "HttpOnly" in cookie and "SameSite=lax" in cookie

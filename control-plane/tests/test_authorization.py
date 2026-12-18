@@ -3,6 +3,7 @@
 from uuid import uuid4
 
 import pytest
+from app.api import traffic
 from app.main import app
 from app.security import ROLE_PERMISSIONS
 from fastapi.routing import APIRoute
@@ -104,6 +105,8 @@ EXPECTED = {
     ("GET", f"{P}/ml/models/{{model_id}}/drift"): "models:read",
     ("GET", f"{P}/ml/predictions"): "predictions:read",
     ("GET", f"{P}/ml/shadow"): "predictions:read",
+    ("GET", f"{P}/traffic"): "events:read",
+    ("GET", f"{P}/stream/traffic"): "events:read",
 }
 
 
@@ -127,7 +130,8 @@ async def test_anonymous_is_refused(method, path):
 
 @pytest.mark.parametrize("role", ROLE_PERMISSIONS)
 @pytest.mark.parametrize(("method", "path"), EXPECTED)
-async def test_role(role, method, path, tenant):
+async def test_role(role, method, path, tenant, monkeypatch):
+    monkeypatch.setattr(traffic, "LIFETIME_S", -1)  # a live stream ends at once
     needed = EXPECTED[method, path]
     permitted = needed is None or needed in ROLE_PERMISSIONS.get(role, set())
     async with as_role(role, None if role == "super_admin" else tenant) as c:
