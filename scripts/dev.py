@@ -195,7 +195,7 @@ def code() -> None:
 def down() -> None:
     """Stop the platform and delete its data."""
     env()
-    run("docker", "compose", "--profile", "run", "down", "-v", "--remove-orphans")
+    run("docker", "compose", "--profile", "run", "--profile", "zap", "down", "-v", "--remove-orphans")
 
 
 def unit() -> None:
@@ -241,6 +241,12 @@ raise SystemExit(bool(bad))
 """
 
 
+def zap() -> None:
+    """Start OWASP ZAP, for scans with `"tool": "zap"`. Needs 2 GB of memory."""
+    env()
+    run("docker", "compose", "up", "-d", "--no-deps", "--wait", "zap")
+
+
 def attack() -> None:
     """Attack the running platform, then repeat while dependencies are down."""
 
@@ -259,7 +265,9 @@ def attack() -> None:
         sys.exit(f"attack: unexpected published ports {published}")
     print("PASS  only the edge, the control plane and the login are published, on 127.0.0.1", flush=True)
     simulate("attack")
+    zap()
     simulate("scan")
+    run("docker", "compose", "stop", "zap")  # it needs a lot of memory
     run("docker", "compose", "run", "--rm", "--no-deps", "outsider")
     run("docker", "compose", "exec", "-T", "scanner", "python", "-c", SCANNER_REACH)
     run("docker", "compose", "stop", "bank-b-customer", "routes")

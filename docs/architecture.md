@@ -129,6 +129,14 @@ A scan tests one API for the weaknesses of the OWASP API Security Top 10, direct
 | `POST /api/v1/scans/{id}/cancel` | Stops a scan |
 | `PUT /api/v1/platform/scanning` | Stops everything the scanner does, for all tenants |
 
+A scan with `"tool": "zap"` runs OWASP ZAP. ZAP reaches nothing but the scanner, which passes its requests on within the same limits and adds the login ([ADR 0015](adr/0015-zap-issues-and-reports.md)).
+
+| Under `/api/v1/apis/{id}` | Shows |
+|---|---|
+| `GET /issues` | Findings of all scans joined by place and weakness, with first and last seen, and whether fixed |
+| `PUT /issues/{key}/decision` | Accepts a risk or calls it a false alarm, with a reason, for up to a year |
+| `GET /report?format=html\|json\|sarif` | Score, issues, latest scans and what was not tested |
+
 ## Networks
 
 | Network | Members | Reachable from the host |
@@ -138,6 +146,7 @@ A scan tests one API for the weaknesses of the OWASP API Security Top 10, direct
 | `events` | Gateway, Kafka, processor, detector | None |
 | `identity` | Keycloak and its database | None |
 | `scan` | Scanner, control plane | None |
+| `zap` | ZAP, scanner | None |
 | `lab` | Envoy, route server, backends, token issuer, scanner; no internet route | No |
 | `outside` | Envoy, route server, a partner and an attacker's server: the lab's internet | No |
 
@@ -157,6 +166,7 @@ A scan tests one API for the weaknesses of the OWASP API Security Top 10, direct
 | Keycloak | Nobody can log in. Running sessions stop after 15 minutes. Gateways are not affected |
 | Token issuer | Known signing keys keep working |
 | Scanner | No new finds. A running scan fails after two minutes. Nothing else is affected |
+| ZAP | Its scans fail with `ZAP_UNAVAILABLE`. Our own scans continue |
 
 ## Configuration safety
 
@@ -177,6 +187,7 @@ The control plane checks a policy against the imported specifications before act
 - Outbound HTTPS is controlled by name and port only. Backends on one network can reach each other.
 - Discovery finds only paths that someone asked for, on backends that answer `OPTIONS` in the usual way.
 - The scanner tests business logic only for number ranges, and the use of third parties not at all. Severities are fixed per test.
+- Issues are joined by weakness number (CWE). Findings of one weakness with unrelated numbers stay apart.
 - The security score depends on how much the specification says, and its weights are judgement.
 - Risk thresholds are not calibrated until G5. Use monitor mode before enforcing them.
 - Flow limits start again from zero when Redis restarts, and count per caller, not per person.

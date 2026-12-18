@@ -47,6 +47,10 @@ EXPECTED = {
     ("GET", f"{P}/apis/{{api_id}}/sensitive-data"): "apis:read",
     ("GET", f"{P}/apis/{{api_id}}/posture"): "apis:read",
     ("GET", f"{P}/scan-targets"): "scans:read",
+    ("GET", f"{P}/apis/{{api_id}}/issues"): "scans:read",
+    ("PUT", f"{P}/apis/{{api_id}}/issues/{{key}}/decision"): "scans:write",
+    ("DELETE", f"{P}/apis/{{api_id}}/issues/{{key}}/decision"): "scans:write",
+    ("GET", f"{P}/apis/{{api_id}}/report"): "scans:read",
     ("POST", f"{P}/scan-targets"): "scans:write",
     ("DELETE", f"{P}/scan-targets/{{name}}"): "scans:write",
     ("GET", f"{P}/scans"): "scans:read",
@@ -105,7 +109,7 @@ def test_every_route_is_covered():
 
 
 def url(path: str) -> str:
-    return path.format(api_id=uuid4(), scan_id=uuid4(), alert_id=uuid4(), suppression_id=uuid4(), rule="none", credential_id=uuid4(), event_id=uuid4(), policy_id=uuid4(), member_id=uuid4(), name="none", tenant_id=uuid4(),
+    return path.format(api_id=uuid4(), scan_id=uuid4(), key="0" * 16, alert_id=uuid4(), suppression_id=uuid4(), rule="none", credential_id=uuid4(), event_id=uuid4(), policy_id=uuid4(), member_id=uuid4(), name="none", tenant_id=uuid4(),
                        version=1, decision="approve", state="suspend")  # fmt: skip
 
 

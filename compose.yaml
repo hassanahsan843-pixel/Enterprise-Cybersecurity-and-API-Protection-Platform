@@ -250,13 +250,40 @@ services:
       AEGIS_GATEWAY_URL: http://envoy:8080
       # Where a backend ends up if it calls any address it is given.
       AEGIS_CALLBACK_URL: http://scanner:8099
-    networks: [scan, lab]
+      AEGIS_ZAP_URL: http://zap:8090
+      AEGIS_ZAP_KEY: ${AEGIS_ZAP_KEY:?run scripts/dev.py env}
+      AEGIS_FORWARDER_ADDRESS: 10.213.2.2
+    networks: { scan: {}, lab: {}, zap: { ipv4_address: 10.213.2.2 } }
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     depends_on: { control-plane: { condition: service_healthy }, envoy: { condition: service_started } }
     restart: unless-stopped
+
+  # OWASP ZAP, started only when needed. It reaches nothing but the scanner,
+  # which passes its requests on within the limits of the scan.
+  zap:
+    image: zaproxy/zap-stable:2.17.1@sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c
+    profiles: [zap]
+    entrypoint: [sh, -c]
+    command:
+      - >-
+        exec zap.sh -Xmx1g -daemon -silent -host 0.0.0.0 -port 8090 -config "api.key=$$AEGIS_ZAP_KEY"
+        -config "api.addrs.addr.name=10\\.213\\.2\\.2|127\\.0\\.0\\.1|zap|localhost" -config api.addrs.addr.regex=true
+    environment: { AEGIS_ZAP_KEY: "${AEGIS_ZAP_KEY:?}" }
+    networks: [zap]
+    read_only: true
+    # Replies of backends stay in memory, and are deleted after each scan.
+    tmpfs: [/tmp, "/home/zap/.ZAP:uid=1000,gid=1000,mode=700"]
+    mem_limit: 2g
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: [CMD, curl, -sf, -o, /dev/null, "http://localhost:8090/"]
+      interval: 3s
+      timeout: 5s
+      retries: 60
 
   # Tells Envoy where backends are. It listens on a socket only, so being on the
   # backends' network exposes nothing.
@@ -391,6 +418,9 @@ networks:
     internal: true
   scan:
     internal: true
+  zap:
+    internal: true
+    ipam: { config: [{ subnet: 10.213.2.0/24 }] }
   lab:
     internal: true # no route to the internet or the host
     ipam: { config: [{ subnet: 10.213.0.0/24 }] } # the only network backends may be in

@@ -67,31 +67,43 @@ class Session:
                 raise Stop("CANCELLED")
             self._told = time.monotonic()
 
-    def send(self, method: str, path: str, headers: dict | None = None, body=None) -> Reply:
-        if method not in SAFE and not self.writes:
+    def permits(self, method: str) -> bool:
+        return method in SAFE or (self.writes and method in ("POST", "PUT", "PATCH"))
+
+    def request(
+        self, method: str, path: str, headers: dict, content: bytes | None
+    ) -> tuple[int, httpx.Headers, bytes]:
+        """The only way to a backend. Every limit of the scan applies here."""
+        if not self.permits(method):
             raise RuntimeError("a test tried to change data without permission")
         self.tell()
         if self.sent >= self.budget or time.monotonic() - self.started > self.seconds:
             raise Stop("BUDGET_SPENT")
         self.sent += 1
         time.sleep(self.pause)
-        headers = {**(headers or {}), "Host": self.host}
-        content = None
-        if body is not None:
-            content = json.dumps(body)
-            headers["Content-Type"] = "application/json"
         began = time.monotonic()
         try:
-            with self.client.stream(method, self.base + path, headers=headers, content=content) as r:
+            raw = path.encode("latin-1")
+            url = httpx.URL(self.base).copy_with(raw_path=raw)
+            headers = headers | {"Host": self.host}
+            exact = {"target": raw}  # otherwise the library tidies up unusual paths
+            with self.client.stream(method, url, headers=headers, content=content, extensions=exact) as r:
                 data = b""
                 for part in r.iter_bytes(16384):
                     data += part
                     # A backend may send without end, or one byte at a time.
                     if len(data) > MAX_REPLY or time.monotonic() - began > 10:
                         break
-                return Reply(r.status_code, r.headers, data[:MAX_REPLY].decode("utf-8", "replace"))
-        except (httpx.HTTPError, httpx.InvalidURL):
-            return Reply(0, httpx.Headers(), "")
+                return r.status_code, r.headers, data[:MAX_REPLY]
+        except (httpx.HTTPError, httpx.InvalidURL, UnicodeError):
+            return 0, httpx.Headers(), b""
+
+    def send(self, method: str, path: str, headers: dict | None = None, body=None) -> Reply:
+        headers, content = dict(headers or {}), None
+        if body is not None:
+            headers["Content-Type"], content = "application/json", json.dumps(body).encode()
+        status, received, data = self.request(method, path, headers, content)
+        return Reply(status, received, data.decode("utf-8", "replace"))
 
 
 def prove(client: httpx.Client, base: str, host: str, token: str) -> None:

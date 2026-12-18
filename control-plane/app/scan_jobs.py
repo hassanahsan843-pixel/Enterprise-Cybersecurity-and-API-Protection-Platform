@@ -67,7 +67,10 @@ async def _claim(tenant) -> dict | None:
             .join(scan_targets, scan_targets.c.upstream == upstreams.c.name)
             .where(upstreams.c.name == scan["upstream"])
         )
-        where = (await c.execute(target)).mappings().one()
+        where = (await c.execute(target)).mappings().first()
+        if not where:  # withdrawn while the scan was being requested
+            await c.execute(update(scans).where(this).values(**ended("cancelled", "WITHDRAWN")))
+            return None
         siblings = select(apis.c.id).where(apis.c.upstream == scan["upstream"])
         documented = select(endpoints.c.path).where(endpoints.c.api_id.in_(siblings)).distinct()
         known = sorted({inventory.shape(p) for p in (await c.execute(documented)).scalars()})
@@ -77,7 +80,7 @@ async def _claim(tenant) -> dict | None:
         access = await _access(c, document)
         await c.execute(update(scans).where(this).values(state="running", heartbeat_at=func.now()))
     return {
-        **{k: scan[k] for k in ("id", "tenant_id", "route", "allow_writes", "max_requests")},
+        **{k: scan[k] for k in ("id", "tenant_id", "tool", "route", "allow_writes", "max_requests")},
         **where, "virtual_host": virtual_host, "identities": identities, "document": document,
         "access": access, "known": known, "sensitive": sensitive.KINDS,
         "undocumented": [{"path": h["sample_path"], "methods": h["methods"]} for h in hidden],

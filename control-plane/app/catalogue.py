@@ -5,6 +5,7 @@ wording and severities come from here, so a scanner under someone else's
 control cannot put text into reports.
 """
 
+import re
 from typing import NamedTuple
 
 
@@ -85,10 +86,48 @@ TESTS = {
 }  # fmt: skip
 
 
+SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")
+CWE = {
+    "object_read": 639, "object_change": 639, "no_login": 306, "forged_token": 347, "sensitive_reply": 213,
+    "undeclared_change": 915, "no_rate_limit": 770, "function_read": 285, "function_change": 285,
+    "limit_ignored": 1284, "forged_request": 918, "error_details": 209, "any_origin": 942,
+    "undocumented_data": 1059, "undocumented_open": 1059, "undocumented_closed": 1059, "public_description": 1059,
+}  # fmt: skip
+# Numbers that different tools use for the same weakness. General ones, such as
+# 200 and 20, are left out: they would join things that have little in common.
+SAME = {211: 209, 550: 209, 1295: 209, 264: 942, 862: 285, 863: 285, 345: 347}
+OWASP = {
+    639: "API1",
+    306: "API2",
+    347: "API2",
+    213: "API3",
+    915: "API3",
+    770: "API4",
+    285: "API5",
+    918: "API7",
+}
+
+
+def family(finding: dict) -> str:
+    """What a finding is about, so that two tools' findings can be joined."""
+    if finding["test"] == "public_description":
+        return "description"
+    cwe = (finding["detail"] or {}).get("cwe") if finding["test"].startswith("zap-") else CWE[finding["test"]]
+    cwe = SAME.get(cwe, cwe)
+    return f"cwe-{cwe}" if cwe in CWE.values() else finding["test"]
+
+
 def describe(finding: dict) -> dict:
+    kept = {k: finding[k] for k in ("id", "test", "method", "path", "confirmed", "evidence")}
+    if finding["test"].startswith("zap-"):
+        d, rule = finding["detail"], finding["test"].removeprefix("zap-")
+        return {
+            **kept, "owasp": OWASP.get(SAME.get(d["cwe"], d["cwe"]), "API8"), "title": d["title"],
+            "severity": d["severity"], "score": None, "vector": None, "cwe": d["cwe"],
+            "remedy": f"See https://www.zaproxy.org/docs/alerts/{re.sub(r'[^0-9]', '', rule)}/",
+        }  # fmt: skip
     t = TESTS[finding["test"]]
     return {
-        **{k: finding[k] for k in ("id", "test", "method", "path", "confirmed", "evidence")},
-        "owasp": t.owasp, "title": t.title, "severity": t.severity, "score": t.score, "vector": t.vector,
-        "remedy": t.remedy,
+        **kept, "owasp": t.owasp, "title": t.title, "severity": t.severity, "score": t.score, "vector": t.vector,
+        "cwe": CWE[finding["test"]], "remedy": t.remedy,
     }  # fmt: skip

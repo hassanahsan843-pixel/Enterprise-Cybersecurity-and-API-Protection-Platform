@@ -15,6 +15,7 @@ from scanner.healthcheck import BEAT
 from scanner.scans import Runner
 from scanner.session import Callbacks
 from scanner.targets import Refused, Targets
+from scanner.zap import Forwarder, Zap
 
 log = logging.getLogger("scanner")
 
@@ -51,10 +52,17 @@ def main() -> None:
             base_url=os.environ["AEGIS_CONTROL_URL"], headers=token, timeout=10, **options
         ) as control,
         httpx.Client(timeout=discovery.LIMITS, **options) as backends,
+        httpx.Client(
+            base_url=os.environ["AEGIS_ZAP_URL"],
+            headers={"X-ZAP-API-Key": os.environ["AEGIS_ZAP_KEY"]},
+            timeout=60,
+            **options,
+        ) as zap_client,
     ):
         callbacks = Callbacks(8099, os.environ["AEGIS_CALLBACK_URL"])
         gateway = os.environ["AEGIS_GATEWAY_URL"]
-        runner = Runner(control, backends, targets, gateway, callbacks, BEAT.touch)
+        zap = Zap(zap_client, Forwarder(os.environ["AEGIS_FORWARDER_ADDRESS"], 8098))
+        runner = Runner(control, backends, targets, gateway, callbacks, BEAT.touch, zap=zap)
         while True:
             BEAT.touch()
             try:

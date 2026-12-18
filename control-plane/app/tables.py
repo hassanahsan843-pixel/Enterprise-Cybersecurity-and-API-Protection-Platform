@@ -123,14 +123,18 @@ scan_targets = _t(
     Column("proven_at", TIMESTAMP(timezone=True)),
 )  # fmt: skip
 scans = _t(
-    "scans", _id(), _c("tenant_id", Uuid), _c("api_id", Uuid), _c("upstream"), _c("route"),
+    "scans", _id(), _c("tenant_id", Uuid), _c("api_id", Uuid), _c("upstream"), _c("tool"), _c("route"),
     _c("allow_writes", Boolean), _c("max_requests", Integer), _c("state"), _c("reason"), _c("identities"),
     _c("requests", Integer), _c("coverage", JSONB), _c("created_by"), _ts("created_at"),
     Column("heartbeat_at", TIMESTAMP(timezone=True)), Column("finished_at", TIMESTAMP(timezone=True)),
 )  # fmt: skip
 findings = _t(
     "findings", _id(), _c("tenant_id", Uuid), _c("scan_id", Uuid), _c("test"), _c("method"), _c("path"),
-    _c("confirmed", Boolean), _c("evidence", JSONB), _ts("created_at"),
+    _c("confirmed", Boolean), _c("evidence", JSONB), _c("detail", JSONB(none_as_null=True)), _ts("created_at"),
+)  # fmt: skip
+decisions = _t(
+    "issue_decisions", _c("tenant_id", Uuid), _c("api_id", Uuid), _c("issue"), _c("decision"), _c("reason"),
+    Column("until", TIMESTAMP(timezone=True)), _c("decided_by"), _ts("decided_at"),
 )  # fmt: skip
 scanner_switch = _t(
     "scanner_switch", _c("enabled", Boolean), _c("changed_by"), _ts("changed_at"),

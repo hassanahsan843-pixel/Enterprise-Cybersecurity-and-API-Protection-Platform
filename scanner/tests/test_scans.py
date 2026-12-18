@@ -138,7 +138,7 @@ def person(token, role, **objects):
 
 def job(**changes):
     return {
-        "id": "s1", "tenant_id": "t1", "host": "bank", "port": 80, "token": "proof", "route": "direct",
+        "id": "s1", "tenant_id": "t1", "host": "bank", "port": 80, "token": "proof", "tool": "aegis", "route": "direct",
         "virtual_host": "bank.test", "allow_writes": True, "max_requests": 1000, "undocumented": [],
         "known": ["/customers/{}", "/payments", "/hooks", "/reports", "/users"], "sensitive": KINDS,
         "document": copy.deepcopy(DOCUMENT),
