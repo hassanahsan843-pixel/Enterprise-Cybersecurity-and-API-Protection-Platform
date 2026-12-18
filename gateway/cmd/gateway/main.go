@@ -57,6 +57,8 @@ func main() {
 		start = runDetector
 	case "featurizer":
 		start = runFeaturizer
+	case "indexer":
+		start = runIndexer
 	case "topics":
 		start = pipeline.Prepare
 	case "features":
@@ -79,7 +81,7 @@ func main() {
 		start = pipeline.ReplayDead
 	case "healthcheck":
 		os.Exit(healthcheck(adminAddr, "/readyz"))
-	case "healthcheck processor", "healthcheck detector", "healthcheck featurizer":
+	case "healthcheck processor", "healthcheck detector", "healthcheck featurizer", "healthcheck indexer":
 		os.Exit(healthcheck(processorAddr, "/readyz"))
 	case "healthcheck routes":
 		os.Exit(routesHealthcheck())

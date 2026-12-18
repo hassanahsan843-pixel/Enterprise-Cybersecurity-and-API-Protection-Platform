@@ -13,7 +13,7 @@ import httpx
 import jwt
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from lab.attack_simulator import login, ml, scan, seed
+from lab.attack_simulator import incident, login, ml, scan, seed
 from lab.attack_simulator.world import GATEWAY, http, identity, operator, scenarios, seen, wait_until
 
 failures = 0
@@ -1011,6 +1011,8 @@ match sys.argv[1:]:
         scan.main(report)
     case ["ml"]:
         ml.main(report)
+    case ["incident"]:
+        incident.main(report)
     case ["degraded", "events-arrive", run]:
         events_arrive(run)
     case ["degraded", ("processor" | "detector" | "kafka") as which, run]:

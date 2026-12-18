@@ -72,6 +72,8 @@ Operators log in through Keycloak with a password and a one-time code. Our own d
 
 They work in the dashboard, which the control plane serves at its own address, `http://127.0.0.1:18000/` in the lab ([ADR 0019](adr/0019-dashboard.md)). The page may run only its own scripts and talk only to its own origin. Live traffic arrives as a server-sent event stream: exact counts from the database each second, and a sample of the newest events, shared by everyone watching a tenant.
 
+Events are also copied into OpenSearch by `gateway indexer`, for search over 30 days ([ADR 0020](adr/0020-search-and-incidents.md)). Only the control plane queries it, adding the caller's tenant to every query. Incidents keep their evidence in a hash chain. A response, such as blocking an address or revoking access, needs a second administrator's approval. It then reaches gateways through the signed bundle, like any policy.
+
 ## Changing a policy
 
 1. Someone proposes a version. Nothing changes yet. Switching a policy off is a version too.

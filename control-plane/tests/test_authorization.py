@@ -107,6 +107,21 @@ EXPECTED = {
     ("GET", f"{P}/ml/shadow"): "predictions:read",
     ("GET", f"{P}/traffic"): "events:read",
     ("GET", f"{P}/stream/traffic"): "events:read",
+    ("GET", f"{P}/search/events"): "events:read",
+    ("GET", f"{P}/search/summary"): "events:read",
+    ("GET", f"{P}/incidents"): "incidents:read",
+    ("POST", f"{P}/incidents"): "incidents:write",
+    ("GET", f"{P}/incidents/{{incident_id}}"): "incidents:read",
+    ("PUT", f"{P}/incidents/{{incident_id}}"): "incidents:write",
+    ("POST", f"{P}/incidents/{{incident_id}}/alerts"): "incidents:write",
+    ("POST", f"{P}/incidents/{{incident_id}}/evidence"): "incidents:write",
+    ("GET", f"{P}/incidents/{{incident_id}}/evidence/verify"): "incidents:read",
+    ("POST", f"{P}/incidents/{{incident_id}}/responses"): "incidents:write",
+    ("POST", f"{P}/incidents/{{incident_id}}/responses/{{response_id}}/approve"): "responses:approve",
+    ("POST", f"{P}/incidents/{{incident_id}}/responses/{{response_id}}/reject"): "responses:approve",
+    ("POST", f"{P}/incidents/{{incident_id}}/responses/{{response_id}}/cancel"): "incidents:write",
+    ("GET", f"{P}/ip-blocks"): "incidents:read",
+    ("POST", f"{P}/ip-blocks/{{block_id}}/end"): "responses:approve",
 }
 
 
@@ -118,7 +133,7 @@ def test_every_route_is_covered():
 
 
 def url(path: str) -> str:
-    return path.format(api_id=uuid4(), scan_id=uuid4(), key="0" * 16, alert_id=uuid4(), suppression_id=uuid4(), rule="none", credential_id=uuid4(), event_id=uuid4(), policy_id=uuid4(), member_id=uuid4(), name="none", tenant_id=uuid4(), model_id=uuid4(),
+    return path.format(api_id=uuid4(), scan_id=uuid4(), key="0" * 16, alert_id=uuid4(), suppression_id=uuid4(), rule="none", credential_id=uuid4(), event_id=uuid4(), policy_id=uuid4(), member_id=uuid4(), name="none", tenant_id=uuid4(), model_id=uuid4(), incident_id=uuid4(), response_id=uuid4(), block_id=uuid4(),
                        version=1, decision="approve", state="suspend")  # fmt: skip
 
 

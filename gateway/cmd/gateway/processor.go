@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/features"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/pipeline"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/risk"
+	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/search"
 )
 
 // runProcessor stores events. Only it and the detector have database access.
@@ -55,6 +57,20 @@ func runFeaturizer() error {
 	defer stop()
 	return serve(ctx, "featurizer", &features.Live{
 		Connect: func(opts ...kgo.Opt) (*kgo.Client, error) { return pipeline.Connect("features", opts...) },
+	})
+}
+
+// runIndexer copies events into OpenSearch for search. The database stays the record.
+func runIndexer() error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	url := os.Getenv("AEGIS_OPENSEARCH_URL")
+	if url == "" {
+		return errors.New("AEGIS_OPENSEARCH_URL is required")
+	}
+	return serve(ctx, "indexer", &search.Indexer{
+		Connect: func(opts ...kgo.Opt) (*kgo.Client, error) { return pipeline.Connect("indexer", opts...) },
+		URL:     url, Prefix: "events",
 	})
 }
 

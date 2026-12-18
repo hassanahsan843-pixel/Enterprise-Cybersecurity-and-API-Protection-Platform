@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from "
 import { ApiError, get, useCsrf, type Me } from "./api";
 
 type State = { me: Me | null; loading: boolean; error: string | null };
-const Session = createContext<Me | null>(null);
+export const Session = createContext<Me | null>(null);
 
 export function useMe(): Me {
   const me = useContext(Session);

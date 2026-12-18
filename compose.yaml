@@ -109,7 +109,8 @@ services:
       AEGIS_OIDC_CLIENT_SECRET: ${AEGIS_OIDC_CLIENT_SECRET:?}
       AEGIS_BOOTSTRAP_ADMIN: platform-admin@aegis.test
       AEGIS_GATEWAY_ADMIN_URL: http://gateway:9002
-    networks: [core, scan]
+      AEGIS_OPENSEARCH_URL: http://opensearch:9200
+    networks: [core, scan, search]
     ports: ["127.0.0.1:18000:8000"]
     read_only: true
     cap_drop: [ALL]
@@ -171,7 +172,8 @@ services:
         user_processor="${AEGIS_KAFKA_PROCESSOR_PASSWORD:?}"
         user_detector="${AEGIS_KAFKA_DETECTOR_PASSWORD:?}"
         user_features="${AEGIS_KAFKA_FEATURES_PASSWORD:?}"
-        user_ml="${AEGIS_KAFKA_ML_PASSWORD:?}";
+        user_ml="${AEGIS_KAFKA_ML_PASSWORD:?}"
+        user_indexer="${AEGIS_KAFKA_INDEXER_PASSWORD:?}";
       KAFKA_AUTHORIZER_CLASS_NAME: org.apache.kafka.metadata.authorizer.StandardAuthorizer
       KAFKA_SUPER_USERS: User:admin;User:ANONYMOUS # ANONYMOUS is the controller above
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
@@ -254,6 +256,46 @@ services:
     cpus: 0.5 # scoring must never take what enforcement needs
     healthcheck: { test: [CMD, /gateway, healthcheck, featurizer], interval: 2s, timeout: 2s, retries: 30 }
     depends_on: { topics: { condition: service_completed_successfully } }
+    restart: unless-stopped
+
+  # Copies events into search. The database stays the record (ADR 0020).
+  indexer:
+    image: aegis-gateway:local
+    command: [indexer]
+    environment:
+      AEGIS_KAFKA_ADDR: kafka:9092
+      AEGIS_KAFKA_PASSWORD: ${AEGIS_KAFKA_INDEXER_PASSWORD:?}
+      AEGIS_OPENSEARCH_URL: http://opensearch:9200
+    networks: [events, search]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    cpus: 0.5 # search must never take what enforcement needs
+    healthcheck: { test: [CMD, /gateway, healthcheck, indexer], interval: 2s, timeout: 2s, retries: 60 }
+    depends_on:
+      topics: { condition: service_completed_successfully }
+      opensearch: { condition: service_healthy }
+    restart: unless-stopped
+
+  # Search for analysts. Reached only by the indexer and the control plane, on an
+  # internal network; its own security plugin is off (ADR 0020).
+  opensearch:
+    image: opensearchproject/opensearch:3.10.1@sha256:e4376b22e50c281676aba06a35eefcb28c6481d956ac751c71f2a4551eb4a108
+    environment:
+      discovery.type: single-node
+      DISABLE_SECURITY_PLUGIN: "true"
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      OPENSEARCH_JAVA_OPTS: -Xms512m -Xmx512m
+      action.auto_create_index: "+.*,+events-*,+test-*,-*" # system indices and ours only
+    networks: [search]
+    volumes: [opensearch:/usr/share/opensearch/data]
+    mem_limit: 1536m
+    cpus: 1
+    healthcheck:
+      test: [CMD-SHELL, "curl -fs 'http://127.0.0.1:9200/_cluster/health?wait_for_status=yellow&timeout=1s'"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
     restart: unless-stopped
 
   # Scores those rows with approved models. It reaches only Kafka and the
@@ -440,7 +482,9 @@ services:
       AEGIS_OIDC_INTERNAL: http://idp.test/realms/aegis
       AEGIS_OIDC_CLIENT_SECRET: test-client-test-client-test-client-0
       AEGIS_GATEWAY_ADMIN_URL: http://gateway.test:9002
-    networks: [core]
+      AEGIS_OPENSEARCH_URL: http://opensearch:9200
+      AEGIS_SEARCH_PREFIX: test-events
+    networks: [core, search]
     depends_on: { postgres: { condition: service_healthy } }
 
   load:
@@ -463,6 +507,8 @@ networks:
     internal: true # the scoring worker and Kafka, nothing else
   scan:
     internal: true
+  search:
+    internal: true # OpenSearch, the indexer and the control plane
   zap:
     internal: true
     ipam: { config: [{ subnet: 10.213.2.0/24 }] }
@@ -477,6 +523,7 @@ volumes:
   postgres:
   identity:
   kafka:
+  opensearch:
   bundle: # policies, and events saved while Kafka is away
   routes:
   sockets: # in memory, and writable by the different users of Envoy and the gateway
