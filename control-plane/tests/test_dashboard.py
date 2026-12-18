@@ -136,3 +136,16 @@ async def test_stream_ends_when_the_login_does(monkeypatch, tenant):
     rest = [m async for m in body]
     assert rest[-1].startswith("event: end\n") and "login no longer valid" in rest[-1]
     assert op.session not in traffic.open_streams
+
+
+async def test_platform_health_shows_counts_only():
+    from app import bundle as bundles
+
+    await bundles.build()  # a bundle exists
+    async with as_role("super_admin") as c:
+        health = (await c.get("/api/v1/platform/health")).json()
+    assert health["database"] == "ok" and isinstance(health["bundle_seq"], int)
+    assert set(health["search"]) <= {"status", "documents"}
+    assert all(
+        set(g) == {"node_id", "bundle_seq", "last_seen", "current", "silent_s"} for g in health["gateways"]
+    )

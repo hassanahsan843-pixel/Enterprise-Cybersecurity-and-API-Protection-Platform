@@ -83,6 +83,7 @@ Anonymous internet client; authenticated customer; malicious or careless tenant 
 | T65 | Information disclosure | Something other than the control plane reads OpenSearch, whose security plugin is off | OpenSearch is on an internal network with only the indexer and the control plane | Accepted for the lab; the plugin with real certificates in G7 |
 | T66 | Repudiation | Evidence in an incident is edited or removed afterwards | Triggers chain every entry to the one before and refuse updates and deletes; no grant allows them; the chain can be checked at any time | Proven |
 | T67 | Elevation of privilege | One person, or one stolen session, blocks customers or revokes access through a response | A second administrator with a recent login must approve; the database refuses a decision by the proposer; blocks are limited to a /24 and 7 days and can be ended early | Proven |
+| T68 | Information disclosure | A platform administrator reads tenant traffic through the platform pages, or an analyst reaches administration through the dashboard | Each page is listed only for roles that may read its routes, and the server refuses the routes anyway; system health reports counts and bundle numbers, never tenant events; an API key's secret is shown once and only its hash is kept | Proven |
 
 ## Accepted limits
 

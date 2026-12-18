@@ -1,8 +1,16 @@
-import { BrowserRouter, Route, Routes } from "react-router";
+import { BrowserRouter, Navigate, Route, Routes } from "react-router";
 import { login } from "./api";
 import { Shell } from "./components/Shell";
 import { allowed } from "./nav";
+import { Analytics, Models } from "./pages/Analytics";
+import { Audit } from "./pages/Audit";
 import { Events } from "./pages/Events";
+import { Identity } from "./pages/Identity";
+import { Inventory } from "./pages/Inventory";
+import { Health, Tenants } from "./pages/Platform";
+import { Policies } from "./pages/Policies";
+import { Reports, Scanner } from "./pages/Scanner";
+import { Settings } from "./pages/Settings";
 import { IncidentView, Incidents } from "./pages/Incidents";
 import { Overview } from "./pages/Overview";
 import { Search } from "./pages/Search";
@@ -17,6 +25,17 @@ const VIEWS: Record<string, () => React.JSX.Element> = {
   "/events": Events,
   "/search": Search,
   "/incidents": Incidents,
+  "/reports": Reports,
+  "/inventory": Inventory,
+  "/policies": Policies,
+  "/scanner": Scanner,
+  "/ml": Analytics,
+  "/identity": Identity,
+  "/audit": Audit,
+  "/settings": Settings,
+  "/tenants": Tenants,
+  "/health": Health,
+  "/models": Models,
 };
 
 function SignIn() {
@@ -41,6 +60,8 @@ function Pages() {
           const View = VIEWS[p.path]!;
           return <Route key={p.path} path={p.path} element={<View />} />;
         })}
+        {/* Platform administrators have no overview of tenant traffic: start on their first page. */}
+        {!pages.some((p) => p.path === "/") && pages[0] && <Route path="/" element={<Navigate to={pages[0].path} replace />} />}
         {pages.some((p) => p.path === "/incidents") && <Route path="/incidents/:id" element={<IncidentView />} />}
         <Route
           path="*"

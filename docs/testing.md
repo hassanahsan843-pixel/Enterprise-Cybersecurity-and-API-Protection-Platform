@@ -234,6 +234,15 @@ The dashboard's type check and tests run inside the control-plane image build, s
 | Every new route, for every role, and anonymously | In the route matrix |
 | End to end in the lab | A refused request is searchable after about a second, by its bank only; an analyst's proposal changes nothing; an administrator's approval blocks the address at bank A within about a second while bank B still serves it; ended early, requests pass again; the record stays intact and private |
 
+## Dashboard pages
+
+| Test | Result |
+|---|---|
+| Navigation by role | A platform administrator sees only Tenants, System health and the Model registry, and starts on Tenants; an analyst sees no audit log or tenant pages |
+| Audit entries and policies whose every field is hostile markup | Shown as text; no element, attribute or script is created |
+| System health | Counts, bundle numbers and gateway names only; in the route matrix for every role |
+| Every page against the lab | Inventory, posture and drift; policy versions with approval by a second person; scans, issues and reports; people, keys and revocations; audit chain verified; rules and suppressions; ML comparison with alerts; tenants, health and model drift as the platform administrator |
+
 ## Load
 
 The table was measured for G1. Single later runs at 200 requests per second, p50 / p95 through the gateway:

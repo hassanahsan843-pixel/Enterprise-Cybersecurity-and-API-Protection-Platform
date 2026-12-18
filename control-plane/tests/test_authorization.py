@@ -90,6 +90,7 @@ EXPECTED = {
     ("GET", f"{P}/revocations"): "credentials:read",
     ("GET", f"{P}/audit-logs/verify"): "audit:read",
     ("GET", f"{P}/platform/gateways"): "gateways:read",
+    ("GET", f"{P}/platform/health"): "gateways:read",
     ("GET", f"{P}/upstreams"): "apis:read",
     ("GET", f"{P}/platform/upstreams"): "upstreams:read",
     ("POST", f"{P}/platform/upstreams"): "upstreams:write",

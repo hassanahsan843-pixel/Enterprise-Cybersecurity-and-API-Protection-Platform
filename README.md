@@ -12,7 +12,7 @@ An inline security platform for APIs. It sits between clients and backend servic
 | G3 | Threat detection | Complete |
 | G4 | Vulnerability assessment | Complete |
 | G5 | Machine learning | Complete: data, models, and scoring in shadow, then as a capped signal |
-| G6 | SOC dashboard | In progress: overview, live traffic, events and threats (G6a); search, incidents and approved responses (G6b) |
+| G6 | SOC dashboard | In progress: overview, live traffic, events and threats (G6a); search, incidents and approved responses (G6b); policies, inventory, scanner, identity, audit, settings and platform pages (G6c) |
 | G7 | Production engineering | |
 
 ## Try it

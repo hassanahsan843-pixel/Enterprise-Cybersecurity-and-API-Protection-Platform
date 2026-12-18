@@ -799,7 +799,7 @@ Delivered in four parts:
 |---|---|---|
 | G6a | 1 and 3. Dashboard served by the control plane under a strict page policy; overview, live traffic, events, threats ([ADR 0019](adr/0019-dashboard.md)) | Complete |
 | G6b | 2 and 4. OpenSearch with a mandatory tenant filter; incidents, chained evidence, response actions with a second person's approval ([ADR 0020](adr/0020-search-and-incidents.md)) | Complete |
-| G6c | 5 and 6. Policies, inventory, scanner, identity, tenants, ML analytics, reports, health, audit, settings | |
+| G6c | 5 and 6. Policies, inventory, scanner, identity, tenants, ML analytics, reports, health, audit, settings, each shown only to roles allowed to read it | Complete |
 | G6d | 7 and the gate. Attack graph; Playwright workflow, accessibility checks, live view at 1,000 req/s | |
 
 ### G7: Production engineering
