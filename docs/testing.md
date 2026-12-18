@@ -281,6 +281,22 @@ One laptop runs the clients, gateway, database and backend together, so these nu
 
 Up to 500 requests per second the gateway adds about 2 ms at the median and 3 ms at p95, against a target of 5 and 15. **The target of 1,000 requests per second is not shown.** At that rate the single-process Python bank is saturated even without the gateway, while refusals, which never reach it, stay under 2 ms. G7 repeats the test with a faster backend.
 
+## Load suite
+
+`dev.py capacity` runs the eight kinds of traffic the specification names, together: normal reads, sudden bursts, many users logging in at once, high-volume reads and writes, failed authentication, bodies over the size limit, and many different endpoints. `SCALE=1`, the default, offers about 1,000 requests per second with 1,000 new logins; `SCALE=0.5` halves both.
+
+Every request has a known right answer, as in the attack suite. The run fails on one allowed attack, one wrong answer, or more than 0.1 % failed requests (5xx or no answer). It prints the machine, how busy other containers were, the time spent in gateway logic and the detection delay, taken from the gateways' and detector's own metrics. The table in the [plan](IMPLEMENTATION_PLAN.md#g7-production-engineering) has the results.
+
+The suite is not part of `check`: its numbers depend on the machine. Running it uses up the hour's alert budget of the rules it trips, so run the attack suite before it, as `e2e` does.
+
+## Outage drills added in G7a
+
+| Stopped | Must hold |
+|---|---|
+| Identity provider | A signed-in operator keeps working; a new login gets 503, not an error page; customers and authorization unaffected |
+| Database alone | Requests decided from the gateway's copy, critical routes included; the console answers 503 with `Retry-After`; `/readyz` reports not ready |
+| Search | Decisions and alerts go on; search answers 503; once search is back, every event of the outage is found, exactly once |
+
 ## Faults these tests found
 
 | Found by | Fault | Fix |
@@ -301,3 +317,7 @@ Up to 500 requests per second the gateway adds about 2 ms at the median and 3 ms
 | Review | A caller who kept retrying after a challenge could have raised the score that caused it | Refusals because of risk are never counted |
 | Attack test | Events that two gateways delivered out of order could hide the last step of an attack | Every time window the late event belongs to is checked |
 | Review | An abandoned upload was recorded as allowed | Recorded as `BODY_INCOMPLETE` |
+| Load suite | At 1,000 requests per second Envoy opened a connection per waiting request; the slower the bank, the more connections it got | At most 64 connections per backend, then a bounded queue |
+| Load suite | The lab bank, one plain Python process, was what the gateway test measured | uvloop and httptools: bank alone p95 5 ms at 1,000 requests per second |
+| Outage drill | With the database stopped, console requests failed with 500 | 503 with `Retry-After` |
+| Outage drill | Alerts from a drill were withheld after a load run used up the rule's hourly budget | Expected; recorded as an accepted limit in the threat model |

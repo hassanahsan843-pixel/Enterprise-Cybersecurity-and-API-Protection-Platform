@@ -90,6 +90,7 @@ func main() {
 		os.Exit(2)
 	}
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
+	profile()
 	if err := start(); err != nil {
 		slog.Error("gateway stopped", "error", err)
 		os.Exit(1)

@@ -897,6 +897,9 @@ LABELS = {
     "processor": "processor down",
     "detector": "detector down",
     "kafka": "kafka down",
+    "keycloak": "identity provider down",
+    "postgres": "database down",
+    "opensearch": "search down",
 }
 
 
@@ -922,6 +925,41 @@ def outage_requests(case: str, run: str) -> None:
         problems.append(f"slowest took {slowest:.2f}s")
     report(f"[{LABELS[case]}] requests are decided as usual", problems, f"slowest {slowest * 1000:.0f} ms")
     time.sleep(4)  # longer than the gateway waits for the broker
+
+
+def search_down(run: str) -> None:
+    """Search stopped: enforcement and detection go on, search says it is unavailable."""
+    outage_requests("opensearch", run)
+    analyst = operator("bank-a-analyst")
+    found = analyst.get("/search/events", params={"principal_id": f"outage-{run}"}).status_code
+    report(
+        "[search down] search says it is unavailable", [] if found == 503 else [f"got {found}"], str(found)
+    )
+    wait_until(lambda: alerts_about(analyst, f"outage-{run}"), 60, "alert while search is down")
+    report("[search down] detection goes on", [], "alert raised")
+
+
+def search_catches_up(run: str) -> None:
+    analyst = operator("bank-a-analyst")
+    params = {"principal_id": f"outage-{run}", "action": "BLOCKED"}
+
+    def found():
+        reply = analyst.get("/search/events", params=params)
+        return reply.is_success and reply.json()["total"] >= DENIED
+
+    began = time.monotonic()
+    wait_until(found, seconds=120, what="search to catch up")
+    total = analyst.get("/search/events", params=params).json()["total"]
+    problems = [] if total == DENIED else [f"{total} events for {DENIED} requests"]
+    report("[search down] search catches up", problems, f"all {DENIED} after {time.monotonic() - began:.0f}s")
+
+
+def reachable(address: str) -> bool:
+    try:
+        httpx.get(address, timeout=2)
+    except httpx.TransportError:
+        return False
+    return True
 
 
 def events_arrive(run: str) -> None:
@@ -995,6 +1033,27 @@ def degraded(case: str) -> None:
         expect("unknown owner, no access", reply.status_code, 503)
         reason = event_for(operator("bank-b-analyst"), reply.headers["x-request-id"])["reason_code"]
         report("[backend down] the event says why", [] if reason == "OWNER_UNAVAILABLE" else [reason], reason)
+    elif case == "keycloak":
+        # Logged in before the provider stops; scripts/dev.py waits for READY.
+        analyst = operator("bank-a-analyst")
+        print("READY", flush=True)
+        wait_until(lambda: not reachable(login.PROVIDER), 60, "the identity provider to stop")
+        expect("a signed-in operator keeps working", analyst.get("/alerts").status_code, 200)
+        fresh = httpx.Client(base_url=login.CONTROL, timeout=10)
+        begun = fresh.get("/auth/login")
+        state = httpx.URL(begun.headers["location"]).params["state"]
+        finish = fresh.get("/auth/callback", params={"state": state, "code": "anything"}).status_code
+        expect("a new login is refused, and says why", finish, 503)
+        expect("customers are not affected", read("acc-1002", me), 200)
+        expect("authorization still enforced", read("acc-1001", me), 403)
+    elif case == "postgres":
+        expect("allowed request still works", read("acc-1002", me), 200)
+        expect("authorization still enforced", read("acc-1001", me), 403)
+        expect("critical route still works", pay(), 201, 429)
+        console = httpx.Client(base_url=login.CONTROL, timeout=10, cookies={"aegis_session": "unknown"})
+        expect("the console says it is unavailable", console.get("/alerts").status_code, 503)
+        ready = httpx.get(login.CONTROL.removesuffix("/api/v1") + "/readyz", timeout=10).status_code
+        expect("the control plane reports not ready", ready, 503)
     elif case == "recovered":
         wait_until(lambda: read("acc-1002", me) == 200 and pay() in (201, 429), 40, "recovery")
         report("service recovered", [])
@@ -1015,6 +1074,10 @@ match sys.argv[1:]:
         incident.main(report)
     case ["degraded", "events-arrive", run]:
         events_arrive(run)
+    case ["degraded", "opensearch", run]:
+        search_down(run)
+    case ["degraded", "search-catches-up", run]:
+        search_catches_up(run)
     case ["degraded", ("processor" | "detector" | "kafka") as which, run]:
         outage_requests(which, run)
     case ["degraded", which]:

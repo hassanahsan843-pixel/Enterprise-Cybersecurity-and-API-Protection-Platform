@@ -135,6 +135,7 @@ services:
       AEGIS_POLICY_MAX_AGE: ${AEGIS_POLICY_MAX_AGE:-1h}
       # High, because every lab client shares one address.
       AEGIS_FLOOD_RPS: "5000"
+      AEGIS_PPROF: ${AEGIS_PPROF:-} # 1: Go's profiler on the container's loopback only
     networks: [core, events]
     volumes: [bundle:/data, sockets:/run/aegis]
     # Not Kafka: enforcement must start without it.

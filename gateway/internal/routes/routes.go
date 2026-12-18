@@ -27,6 +27,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/durationpb"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/policy"
 )
@@ -178,6 +179,17 @@ func (s *Server) publish(ctx context.Context, upstreams []policy.Upstream) error
 	return nil
 }
 
+// A backend gets at most this many connections at once; further requests wait
+// in a bounded queue, then fail fast with 503. Without a cap Envoy opens one
+// connection per waiting request, and a backend that slows down is handed ever
+// more connections, which slows it down further.
+var breakers = &clusterv3.CircuitBreakers{Thresholds: []*clusterv3.CircuitBreakers_Thresholds{{
+	MaxConnections:     wrapperspb.UInt32(64),
+	MaxPendingRequests: wrapperspb.UInt32(1024),
+	MaxRequests:        wrapperspb.UInt32(1024),
+	MaxRetries:         wrapperspb.UInt32(3),
+}}}
+
 func cluster(u policy.Upstream, addresses []netip.Addr) (*clusterv3.Cluster, error) {
 	options, err := anypb.New(&httpv3.HttpProtocolOptions{
 		// Drop idle connections before the backend does. Closing at the same
@@ -203,6 +215,7 @@ func cluster(u policy.Upstream, addresses []netip.Addr) (*clusterv3.Cluster, err
 		ClusterDiscoveryType:          &clusterv3.Cluster_Type{Type: clusterv3.Cluster_STATIC},
 		ConnectTimeout:                durationpb.New(time.Second),
 		TypedExtensionProtocolOptions: map[string]*anypb.Any{protocols: options},
+		CircuitBreakers:               breakers,
 		LoadAssignment: &endpointv3.ClusterLoadAssignment{
 			ClusterName: u.Name, Endpoints: []*endpointv3.LocalityLbEndpoints{{LbEndpoints: endpoints}},
 		},
