@@ -196,3 +196,13 @@ func TestObjectIDs(t *testing.T) {
 }
 
 func itoa(i int) string { return strconv.Itoa(i) }
+
+func TestPublishedRowsCarryNoEventIDs(t *testing.T) {
+	data, err := Message(Row{Version: Version, Tenant: "t", Kind: "user", Entity: "u", EventIDs: []string{"a"}, Values: map[string]float64{"denied_ratio": 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "event_ids") || !strings.Contains(string(data), `"denied_ratio":1`) {
+		t.Errorf("%s", data)
+	}
+}

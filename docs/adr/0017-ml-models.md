@@ -72,7 +72,7 @@ Pickle files run code when loaded, so a model leaves training only as ONNX:
 - `registry.json` records each model's name, file, hash, dataset, code commit, inputs, preprocessing, threshold and test score;
 - its state is `candidate`, with nobody's approval.
 
-No model is used for any decision in G5b. G5c adds the scoring worker, first in shadow mode, and approval by a person.
+No model is used for any decision in G5b. G5c adds the scoring worker, first in shadow mode, and approval by a second person ([ADR 0018](0018-ml-scoring.md)).
 
 ### CPU only, Debian
 

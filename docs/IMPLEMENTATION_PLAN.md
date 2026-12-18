@@ -778,7 +778,7 @@ Delivered in three parts:
 |---|---|---|
 | G5a | 1 and 2. Features computed by the gateway's code for training and live use ([ADR 0016](adr/0016-ml-data.md)) | Complete |
 | G5b | 3 and 4. Every model compared with our rules on the same events; ONNX candidates ([ADR 0017](adr/0017-ml-models.md)) | Complete |
-| G5c | 5 | Next |
+| G5c | 5. Live features, scoring worker in shadow, a second person to activate, a capped signal, drift ([ADR 0018](adr/0018-ml-scoring.md)) | Complete |
 
 ### G6: SOC dashboard
 

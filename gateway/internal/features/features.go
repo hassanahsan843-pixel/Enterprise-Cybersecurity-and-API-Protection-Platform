@@ -38,7 +38,7 @@ type Row struct {
 	Start    time.Time `json:"window_start"`
 	Requests int       `json:"requests"`
 	// The event IDs, so that a dataset can attach labels. Not a model input.
-	EventIDs []string           `json:"event_ids"`
+	EventIDs []string           `json:"event_ids,omitempty"`
 	Values   map[string]float64 `json:"features"`
 }
 

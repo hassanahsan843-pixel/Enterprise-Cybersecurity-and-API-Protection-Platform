@@ -359,3 +359,38 @@ func BenchmarkObserve(b *testing.B) {
 			HTTPMethod: "GET", Path: fmt.Sprint("/accounts/", i), Route: ptr("/accounts/{id}")}, true)
 	}
 }
+
+func TestModelSignalCannotDecideAlone(t *testing.T) {
+	g := newWorld(t)
+	who := Entity{tenant, "user", "u-model"}
+	g.ModelSignal(who, "random_forest", 1.0, start)
+	if got := score(g.Risk(who), start); got != 10 {
+		t.Fatalf("a certain model alone scores %d, want 10", got)
+	}
+	if s := g.Risk(who).Categories[ModelCategory]; s.Rule != "model:random_forest" {
+		t.Errorf("the score does not name the model: %+v", s)
+	}
+	// Supporting a rule's finding, it adds its share.
+	g.state(who).risk.apply(Rule{ID: "function_abuse", Category: "authorization", Strength: 90, Floor: 70}, start)
+	if got := score(g.Risk(who), start); got != 70 {
+		t.Errorf("with a finding: %d, want the floor of 70 (32.5 weighted, below it)", got)
+	}
+	g.ModelSignal(who, "random_forest", 7, start) // out of range: counted as 1
+	if s := g.Risk(who).Categories[ModelCategory]; s.Value != 100 {
+		t.Errorf("strength %v", s.Value)
+	}
+
+	// A person's reset also forgets what a model said before it.
+	other := Entity{tenant, "user", "u-reset"}
+	g.Settings.Reset = map[Entity]time.Time{other: start}
+	g.ModelSignal(other, "random_forest", 1, start)
+	if got := score(g.Risk(other), start); got != 0 {
+		t.Errorf("a signal from before a reset counted: %d", got)
+	}
+	g.ModelSignal(Entity{tenant, "endpoint", "GET /x"}, "random_forest", 1, start)
+	if _, ok := g.states.Get(Entity{tenant, "endpoint", "GET /x"}); ok {
+		t.Error("an endpoint got a risk score")
+	}
+}
+
+func score(r Risk, at time.Time) int { return r.Score(at) }

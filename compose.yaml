@@ -19,7 +19,7 @@ services:
       AEGIS_APP_PASSWORD: ${AEGIS_APP_PASSWORD:?}
       AEGIS_PLATFORM_PASSWORD: ${AEGIS_PLATFORM_PASSWORD:?}
       AEGIS_INGEST_PASSWORD: ${AEGIS_INGEST_PASSWORD:?}
-    networks: [core]
+    networks: [core, scoring]
     volumes:
       - ./database/init:/docker-entrypoint-initdb.d:ro
       - postgres:/var/lib/postgresql
@@ -169,7 +169,9 @@ services:
         user_admin="${AEGIS_KAFKA_ADMIN_PASSWORD:?}"
         user_gateway="${AEGIS_KAFKA_GATEWAY_PASSWORD:?}"
         user_processor="${AEGIS_KAFKA_PROCESSOR_PASSWORD:?}"
-        user_detector="${AEGIS_KAFKA_DETECTOR_PASSWORD:?}";
+        user_detector="${AEGIS_KAFKA_DETECTOR_PASSWORD:?}"
+        user_features="${AEGIS_KAFKA_FEATURES_PASSWORD:?}"
+        user_ml="${AEGIS_KAFKA_ML_PASSWORD:?}";
       KAFKA_AUTHORIZER_CLASS_NAME: org.apache.kafka.metadata.authorizer.StandardAuthorizer
       KAFKA_SUPER_USERS: User:admin;User:ANONYMOUS # ANONYMOUS is the controller above
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
@@ -178,7 +180,7 @@ services:
       KAFKA_LOG_DIRS: /var/lib/kafka/data
       KAFKA_HEAP_OPTS: -Xms384m -Xmx384m
       KAFKA_OPTS: -Djava.awt.headless=true # the image insists on a value
-    networks: [events]
+    networks: [events, features]
     volumes: [kafka:/var/lib/kafka/data]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -232,6 +234,45 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     healthcheck: { test: [CMD, /gateway, healthcheck, detector], interval: 2s, timeout: 2s, retries: 30 }
+    depends_on:
+      topics: { condition: service_completed_successfully }
+      migrate: { condition: service_completed_successfully }
+    restart: unless-stopped
+
+  # One row per client and minute, from the events, for the scoring worker.
+  # Nothing waits for it.
+  featurizer:
+    image: aegis-gateway:local
+    command: [featurizer]
+    environment:
+      AEGIS_KAFKA_ADDR: kafka:9092
+      AEGIS_KAFKA_PASSWORD: ${AEGIS_KAFKA_FEATURES_PASSWORD:?}
+    networks: [events]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    cpus: 0.5 # scoring must never take what enforcement needs
+    healthcheck: { test: [CMD, /gateway, healthcheck, featurizer], interval: 2s, timeout: 2s, retries: 30 }
+    depends_on: { topics: { condition: service_completed_successfully } }
+    restart: unless-stopped
+
+  # Scores those rows with approved models. It reaches only Kafka and the
+  # database, never a gateway or Redis: stopping it changes no decision (ADR 0018).
+  ml-worker:
+    build: { context: ., dockerfile: ml/Dockerfile, target: worker }
+    image: aegis-ml-worker:local
+    environment:
+      AEGIS_KAFKA_ADDR: kafka:9092
+      AEGIS_KAFKA_PASSWORD: ${AEGIS_KAFKA_ML_PASSWORD:?}
+      AEGIS_EVENTS_URL: postgres://aegis_ingest:${AEGIS_INGEST_PASSWORD:?}@postgres/aegis
+    networks: [features, scoring]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    cpus: 0.5 # scoring must never take what enforcement needs
+    healthcheck: { test: [CMD, python, -m, aegis_ml.worker, healthcheck], interval: 3s, timeout: 3s, retries: 40 }
     depends_on:
       topics: { condition: service_completed_successfully }
       migrate: { condition: service_completed_successfully }
@@ -416,6 +457,10 @@ networks:
     internal: true
   events:
     internal: true
+  scoring:
+    internal: true # the scoring worker and the database: no internet, no gateway
+  features:
+    internal: true # the scoring worker and Kafka, nothing else
   scan:
     internal: true
   zap:

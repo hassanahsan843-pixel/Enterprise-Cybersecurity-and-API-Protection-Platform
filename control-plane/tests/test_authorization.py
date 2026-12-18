@@ -98,6 +98,12 @@ EXPECTED = {
     ("GET", f"{P}/tenants"): "tenants:read",
     ("POST", f"{P}/tenants/{{tenant_id}}/{{state}}"): "tenants:write",
     ("GET", f"{P}/platform/events"): "platform-events:read",
+    ("POST", f"{P}/ml/models"): "models:write",
+    ("GET", f"{P}/ml/models"): "models:read",
+    ("PUT", f"{P}/ml/models/{{model_id}}/state"): "models:write",
+    ("GET", f"{P}/ml/models/{{model_id}}/drift"): "models:read",
+    ("GET", f"{P}/ml/predictions"): "predictions:read",
+    ("GET", f"{P}/ml/shadow"): "predictions:read",
 }
 
 
@@ -109,7 +115,7 @@ def test_every_route_is_covered():
 
 
 def url(path: str) -> str:
-    return path.format(api_id=uuid4(), scan_id=uuid4(), key="0" * 16, alert_id=uuid4(), suppression_id=uuid4(), rule="none", credential_id=uuid4(), event_id=uuid4(), policy_id=uuid4(), member_id=uuid4(), name="none", tenant_id=uuid4(),
+    return path.format(api_id=uuid4(), scan_id=uuid4(), key="0" * 16, alert_id=uuid4(), suppression_id=uuid4(), rule="none", credential_id=uuid4(), event_id=uuid4(), policy_id=uuid4(), member_id=uuid4(), name="none", tenant_id=uuid4(), model_id=uuid4(),
                        version=1, decision="approve", state="suspend")  # fmt: skip
 
 

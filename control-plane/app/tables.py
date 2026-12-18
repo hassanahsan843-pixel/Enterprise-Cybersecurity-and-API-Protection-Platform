@@ -7,7 +7,9 @@ from sqlalchemy import (
     Column,
     Date,
     FetchedValue,
+    Float,
     Integer,
+    LargeBinary,
     MetaData,
     Table,
     Text,
@@ -159,4 +161,20 @@ risk_resets = _t(
 audit_logs = _t(
     "audit_logs", _id(), Column("seq", BigInteger, FetchedValue()), _c("tenant_id", Uuid), _ts("occurred_at"), _c("actor"), _c("action"),
     _c("target_type"), _c("target_id"), _c("detail", JSONB),
+)  # fmt: skip
+models = _t(
+    "model_registry", _id(), _c("name"), _c("version", Integer), _c("sha256"), _c("content", LargeBinary),
+    _c("output"), _c("entity_kind"), _c("inputs", ARRAY(Text)), _c("classes", ARRAY(Text)),
+    _c("threshold", Float), _c("dataset"), _c("code_commit"), _c("metrics", JSONB), _c("reference", JSONB),
+    _c("state"), _c("uploaded_by"), _c("approved_by"), Column("approved_at", TIMESTAMP(timezone=True)),
+    _c("reason"), _ts("created_at"), _ts("updated_at"),
+)  # fmt: skip
+predictions = _t(
+    "model_predictions", _c("tenant_id", Uuid), _c("model_id", Uuid), _c("entity_kind"), _c("entity_id"),
+    _ts("window_start"), _c("score", Float), _c("label"), _c("flagged", Boolean), _c("active", Boolean),
+    _ts("created_at"),
+)  # fmt: skip
+drift = _t(
+    "model_drift", _c("model_id", Uuid), _ts("computed_at"), _c("rows", Integer), _c("psi", JSONB),
+    _c("flagged_share", Float),
 )  # fmt: skip

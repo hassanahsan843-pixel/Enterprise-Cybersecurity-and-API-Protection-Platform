@@ -1,0 +1,186 @@
+{
+ "name": "logistic_regression",
+ "version": 1,
+ "file": "logistic_regression.onnx",
+ "sha256": "f2ddaff072fcbb19a0d33fd0c4f685572eed0150edd0c08b780c9e3134391477",
+ "dataset": "b4157fa5f0d8",
+ "code_commit": "34eeb626ed5adf93916766b9d29674f9dbafae06",
+ "entity_kind": null,
+ "reference": {
+  "request_frequency": {
+   "edges": [
+    0.6931471805599453,
+    1.0986122886681098,
+    1.791759469228055
+   ],
+   "shares": [
+    0.0,
+    0.7947084544869376,
+    0.09566510554236123,
+    0.10962643997070118
+   ]
+  },
+  "failed_auth_ratio": {
+   "edges": [
+    0.0
+   ],
+   "shares": [
+    0.0,
+    1.0
+   ]
+  },
+  "unique_endpoints": {
+   "edges": [
+    0.6931471805599453,
+    1.0986122886681098
+   ],
+   "shares": [
+    0.0,
+    0.8711739506803099,
+    0.12882604931969013
+   ]
+  },
+  "avg_request_size": {
+   "edges": [
+    0.0
+   ],
+   "shares": [
+    0.0,
+    1.0
+   ]
+  },
+  "unique_ips": {
+   "edges": [
+    0.6931471805599453
+   ],
+   "shares": [
+    0.0,
+    1.0
+   ]
+  },
+  "denied_ratio": {
+   "edges": [
+    0.0
+   ],
+   "shares": [
+    0.0,
+    1.0
+   ]
+  },
+  "mean_interval": {
+   "edges": [
+    1.9563648155909226,
+    3.5246574475247874,
+    4.110873864173311
+   ],
+   "shares": [
+    0.10001553725612057,
+    0.09999334117594832,
+    0.005282667080993496,
+    0.7947084544869376
+   ]
+  },
+  "unusual_hour": {
+   "edges": [
+    0.0,
+    0.6931471805599453
+   ],
+   "shares": [
+    0.0,
+    0.6987991920626817,
+    0.3012008079373183
+   ]
+  },
+  "status_entropy": {
+   "edges": [
+    0.0
+   ],
+   "shares": [
+    0.0,
+    1.0
+   ]
+  },
+  "distinct_user_agents": {
+   "edges": [
+    0.6931471805599453
+   ],
+   "shares": [
+    0.0,
+    1.0
+   ]
+  },
+  "schema_violation_ratio": {
+   "edges": [
+    0.0
+   ],
+   "shares": [
+    0.0,
+    1.0
+   ]
+  },
+  "distinct_object_ids": {
+   "edges": [
+    0.0,
+    0.6931471805599453,
+    1.3862943611198906
+   ],
+   "shares": [
+    0.0,
+    0.7765964530663885,
+    0.10978181253190687,
+    0.11362173440170466
+   ]
+  },
+  "id_sequentiality": {
+   "edges": [
+    0.0
+   ],
+   "shares": [
+    0.0,
+    1.0
+   ]
+  },
+  "interval_cv": {
+   "edges": [
+    0.0,
+    0.272338205090619
+   ],
+   "shares": [
+    0.0,
+    0.8999844627438794,
+    0.10001553725612057
+   ]
+  }
+ },
+ "inputs": [
+  "request_frequency",
+  "failed_auth_ratio",
+  "unique_endpoints",
+  "avg_request_size",
+  "unique_ips",
+  "denied_ratio",
+  "mean_interval",
+  "unusual_hour",
+  "status_entropy",
+  "distinct_user_agents",
+  "schema_violation_ratio",
+  "distinct_object_ids",
+  "id_sequentiality",
+  "interval_cv"
+ ],
+ "preprocessing": "log1p",
+ "output": "probabilities",
+ "classes": [
+  "normal",
+  "authentication_abuse",
+  "authorization_abuse",
+  "request_flooding",
+  "parameter_manipulation",
+  "scanning"
+ ],
+ "threshold": 0.5,
+ "test_macro_f1": 0.9517857614232178,
+ "onnx_difference": 5.216988755440966e-07,
+ "state": "candidate",
+ "approved_by": null
+}

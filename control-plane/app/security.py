@@ -35,6 +35,7 @@ READ = {
     "alerts:read",
     "rules:read",
     "scans:read",
+    "predictions:read",
 }
 ANALYSE = READ | {"alerts:write"}
 ROLE_PERMISSIONS: dict[str, set[str]] = {
@@ -64,6 +65,9 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
         "upstreams:write",
         "platform-members:read",
         "platform-members:write",
+        "models:read",
+        "models:write",
+        "models:approve",
     },
 }
 

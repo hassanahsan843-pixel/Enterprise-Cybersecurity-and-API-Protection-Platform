@@ -245,17 +245,39 @@ def unit() -> None:
     os.environ["TEST_EVENTS_URL"] = (
         f"postgres://aegis_ingest:{secret['AEGIS_INGEST_PASSWORD']}@postgres/aegis_test"
     )
-    for user in ("ADMIN", "GATEWAY", "PROCESSOR", "DETECTOR"):
+    os.environ["TEST_PLATFORM_URL"] = (
+        f"postgres://aegis_platform:{secret['AEGIS_PLATFORM_PASSWORD']}@postgres/aegis_test"
+    )
+    for user in ("ADMIN", "GATEWAY", "PROCESSOR", "DETECTOR", "FEATURES"):
         os.environ[f"TEST_KAFKA_{user}"] = secret[f"AEGIS_KAFKA_{user}_PASSWORD"]
     run(
         "docker", "run", "--rm", "--network", "aegis_core", "--network", "aegis_events",
         "-e", "TEST_KAFKA_ADDR=kafka:9092", "-e", "TEST_KAFKA_ADMIN", "-e", "TEST_KAFKA_GATEWAY",
-        "-e", "TEST_KAFKA_PROCESSOR", "-e", "TEST_KAFKA_DETECTOR", "-v", f"{ROOT / 'gateway'}:/src", "-w", "/src",
+        "-e", "TEST_KAFKA_PROCESSOR", "-e", "TEST_KAFKA_DETECTOR", "-e", "TEST_KAFKA_FEATURES", "-e", "TEST_PLATFORM_URL", "-v", f"{ROOT / 'gateway'}:/src", "-w", "/src",
         "-v", "aegis-gocache:/go", "-e", "GOCACHE=/go/cache", "-e", "GOFLAGS=-tags=no_fs_access", "-e", "TEST_REDIS_ADDR=redis:6379",
         "-e", "TEST_REDIS_PASSWORD", "-e", "TEST_EVENTS_URL", GO,
         "sh", "-c", "go mod tidy -diff && go vet ./... && go test ./...",
     )  # fmt: skip
 
+
+# Runs inside the scoring worker: it may reach Kafka and the database, and nothing
+# that takes part in a decision.
+ML_REACH = """
+import socket
+def open_(host, port):
+    try:
+        socket.create_connection((host, port), 2).close()
+        return True
+    except OSError:
+        return False
+must = [("kafka", 9092), ("postgres", 5432)]
+never = [("gateway", 9001), ("gateway", 9002), ("redis", 6379), ("envoy", 8080), ("control-plane", 8000),
+         ("keycloak", 8080), ("1.1.1.1", 443)]
+problems = [f"cannot reach {h}:{p}" for h, p in must if not open_(h, p)]
+problems += [f"reaches {h}:{p}" for h, p in never if open_(h, p)]
+print(("FAIL  " if problems else "PASS  ") + "the scoring worker reaches only Kafka and the database " + "; ".join(problems))
+raise SystemExit(1 if problems else 0)
+"""
 
 # Runs inside the scanner: it may reach the control plane and backends, nothing else of ours.
 SCANNER_REACH = """
@@ -298,7 +320,13 @@ def attack() -> None:
     if published != {("127.0.0.1", port) for port in ("18000", "18080", "18081")}:
         sys.exit(f"attack: unexpected published ports {published}")
     print("PASS  only the edge, the control plane and the login are published, on 127.0.0.1", flush=True)
+    # The whole attack suite with machine learning stopped: enforcement must not need it.
+    run("docker", "compose", "stop", "featurizer", "ml-worker")
     simulate("attack")
+    print("PASS  every attack handled as expected with machine learning stopped", flush=True)
+    run("docker", "compose", "up", "-d", "--no-deps", "--wait", "featurizer", "ml-worker")
+    run("docker", "compose", "exec", "-T", "ml-worker", "python", "-c", ML_REACH)
+    simulate("ml")
     zap()
     simulate("scan")
     run("docker", "compose", "stop", "zap")  # it needs a lot of memory
