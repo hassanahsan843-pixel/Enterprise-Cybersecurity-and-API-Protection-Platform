@@ -5,6 +5,7 @@ import { count, short, when } from "../format";
 import { can } from "../nav";
 import { useMe } from "../session";
 import type { Alert, Risk } from "../types";
+import { NewIncident } from "./Incidents";
 
 type StatusFilter = "" | "open" | "acknowledged" | "closed";
 
@@ -145,6 +146,7 @@ export function Threats() {
       {open && (
         <Drawer title={short(open.title, 60)} onClose={() => setOpen(null)}>
           {writes && <Handle alert={open} done={() => { setOpen(null); alerts.reload(); }} />}
+          {can(me.permissions, "incidents:write") && <NewIncident alertIds={[open.id]} />}
           <Fields record={open} />
         </Drawer>
       )}

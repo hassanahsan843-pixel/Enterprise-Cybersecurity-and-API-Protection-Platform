@@ -79,6 +79,10 @@ Anonymous internet client; authenticated customer; malicious or careless tenant 
 | T61 | Tampering | Text an attacker controls (a path, a name, rule evidence) runs as script in an analyst's dashboard | React writes values as text; no raw HTML anywhere; a page policy that allows only the dashboard's own scripts; tests render hostile strings and check nothing runs | Proven (unit); browser test in G6d |
 | T62 | Information disclosure | The dashboard shows a page or data a role may not have | The navigation hides pages, but every request is authorised by the control plane; the route matrix covers the new routes for every role | Proven |
 | T63 | Denial of service | Many people watching live traffic load the database the pipeline writes to | One snapshot a second per tenant, shared by every viewer; three streams per session; streams end with the login | Proven |
+| T64 | Information disclosure | A search returns another tenant's events, or a user's text widens the query | Only the control plane reaches OpenSearch; every query is built in one module with the caller's tenant as its first filter and refused otherwise; free text is matched as words | Proven |
+| T65 | Information disclosure | Something other than the control plane reads OpenSearch, whose security plugin is off | OpenSearch is on an internal network with only the indexer and the control plane | Accepted for the lab; the plugin with real certificates in G7 |
+| T66 | Repudiation | Evidence in an incident is edited or removed afterwards | Triggers chain every entry to the one before and refuse updates and deletes; no grant allows them; the chain can be checked at any time | Proven |
+| T67 | Elevation of privilege | One person, or one stolen session, blocks customers or revokes access through a response | A second administrator with a recent login must approve; the database refuses a decision by the proposer; blocks are limited to a /24 and 7 days and can be ended early | Proven |
 
 ## Accepted limits
 

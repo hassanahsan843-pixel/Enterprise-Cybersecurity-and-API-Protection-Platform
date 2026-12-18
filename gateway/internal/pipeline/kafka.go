@@ -124,6 +124,8 @@ func Setup(ctx context.Context, admin *kadm.Client, t Topics, partitions int32, 
 		kadm.NewACLs().Allow("User:features").Topics(Features).Operations(kadm.OpWrite, kadm.OpDescribe),
 		kadm.NewACLs().Allow("User:ml").Topics(Features).Operations(kadm.OpRead, kadm.OpDescribe),
 		kadm.NewACLs().Allow("User:ml").Groups("ml").Operations(kadm.OpRead, kadm.OpDescribe),
+		kadm.NewACLs().Allow("User:indexer").Topics(t.Raw).Operations(kadm.OpRead, kadm.OpDescribe),
+		kadm.NewACLs().Allow("User:indexer").Groups("index").Operations(kadm.OpRead, kadm.OpDescribe),
 	} {
 		made, err := admin.CreateACLs(ctx, rule.AllowHosts().ResourcePatternType(kadm.ACLPatternLiteral))
 		if err != nil {

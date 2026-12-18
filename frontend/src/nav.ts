@@ -7,7 +7,9 @@ export const PAGES: Page[] = [
   { path: "/", title: "Overview", needs: "events:read", group: "Monitor" },
   { path: "/traffic", title: "Traffic monitor", needs: "events:read", group: "Monitor" },
   { path: "/threats", title: "Threat detection", needs: "alerts:read", group: "Monitor" },
+  { path: "/search", title: "Search", needs: "events:read", group: "Investigate" },
   { path: "/events", title: "Event explorer", needs: "events:read", group: "Investigate" },
+  { path: "/incidents", title: "Incidents", needs: "incidents:read", group: "Respond" },
 ];
 
 export function allowed(permissions: string[]): Page[] {

@@ -3,7 +3,9 @@ import { login } from "./api";
 import { Shell } from "./components/Shell";
 import { allowed } from "./nav";
 import { Events } from "./pages/Events";
+import { IncidentView, Incidents } from "./pages/Incidents";
 import { Overview } from "./pages/Overview";
+import { Search } from "./pages/Search";
 import { Threats } from "./pages/Threats";
 import { Traffic } from "./pages/Traffic";
 import { SessionProvider, useMe } from "./session";
@@ -13,6 +15,8 @@ const VIEWS: Record<string, () => React.JSX.Element> = {
   "/traffic": Traffic,
   "/threats": Threats,
   "/events": Events,
+  "/search": Search,
+  "/incidents": Incidents,
 };
 
 function SignIn() {
@@ -37,6 +41,7 @@ function Pages() {
           const View = VIEWS[p.path]!;
           return <Route key={p.path} path={p.path} element={<View />} />;
         })}
+        {pages.some((p) => p.path === "/incidents") && <Route path="/incidents/:id" element={<IncidentView />} />}
         <Route
           path="*"
           element={

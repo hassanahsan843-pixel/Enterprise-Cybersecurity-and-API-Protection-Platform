@@ -20,6 +20,7 @@ from app.tables import (
     credentials,
     endpoints,
     gateway_nodes,
+    ip_blocks,
     policies,
     revocations,
     specifications,
@@ -59,6 +60,7 @@ async def tenant_entry(c, t) -> dict:
     live = select(credentials).where(credentials.c.revoked_at.is_(None)).order_by(credentials.c.id)
     recent = select(revocations).where(revocations.c.expires_at > func.now()).order_by(revocations.c.id)
     own = await rows(select(upstreams).order_by(upstreams.c.name), t["id"])
+    blocks = select(ip_blocks).where(ip_blocks.c.expires_at > func.now()).order_by(ip_blocks.c.id)
     return {
         "id": str(t["id"]), "slug": t["slug"], "hosts": [h["host"] for h in hosts],
         "issuers": [{k: i[k] for k in ("issuer", "audience", "jwks_url")} for i in issuers],
@@ -70,6 +72,12 @@ async def tenant_entry(c, t) -> dict:
         "policies": [
             {"id": str(p["id"]), "name": p["name"], "definition": p["definition"]}
             for p in (await c.execute(IN_FORCE.where(policies.c.tenant_id == t["id"]))).mappings()
+        ] + [
+            # An approved incident response, until it expires (ADR 0020).
+            {"id": str(b["id"]), "name": "incident block",
+             "definition": {"type": "ip", "mode": "enforce", "match": {"path": "/*"}, "effect": "deny",
+                            "cidrs": [str(b["cidr"])]}}
+            for b in await rows(blocks, t["id"])
         ],
         "revocations": [
             {"kind": r["kind"], "value": r["value"], "at": int(r["revoked_at"].timestamp())}

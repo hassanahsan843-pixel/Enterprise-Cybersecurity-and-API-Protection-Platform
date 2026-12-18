@@ -217,6 +217,23 @@ The dashboard's type check and tests run inside the control-plane image build, s
 | A stream whose login is deleted | Ends with an `end` message within its recheck interval |
 | A fourth stream in one session | Refused with 429 |
 
+## Search and incidents
+
+| Test | Result |
+|---|---|
+| Indexing with a real OpenSearch | The template takes every event field and refuses unknown ones; an event indexed twice is there once; setup can repeat |
+| A refused event, an overloaded cluster | The refused event is skipped and counted; overload makes the batch come again |
+| Search by two tenants | Each sees only its own events, in its counts as well |
+| `*`, `tenant_id:<other>`, `* OR 1=1`, JSON | Matched as words: nothing found, nothing from another tenant |
+| A query without the caller's tenant first, with another top-level clause or a global aggregation | Never sent |
+| OpenSearch missing or unreachable | 503; nothing else is affected |
+| Evidence | Chained from the first entry; updates and deletes refused by the database; a changed entry no longer matches its hash |
+| A response approved by its proposer, by an analyst, by another tenant, or without a recent login | Refused |
+| An approved block | In the next bundle as a deny policy for that tenant only; ended early, it is gone from the next one |
+| Blocks wider than /24, longer than 7 days, of `0.0.0.0/0` | Refused |
+| Every new route, for every role, and anonymously | In the route matrix |
+| End to end in the lab | A refused request is searchable after about a second, by its bank only; an analyst's proposal changes nothing; an administrator's approval blocks the address at bank A within about a second while bank B still serves it; ended early, requests pass again; the record stays intact and private |
+
 ## Load
 
 The table was measured for G1. Single later runs at 200 requests per second, p50 / p95 through the gateway:

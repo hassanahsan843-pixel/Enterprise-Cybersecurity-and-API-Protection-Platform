@@ -525,3 +525,78 @@ class ModelIn(Strict):
 class ModelStateIn(Strict):
     state: Literal["shadow", "active", "retired"]
     reason: Annotated[str, Field(min_length=10, max_length=1000)]
+
+
+SEVERITY = Literal["LOW", "MEDIUM", "HIGH", "CRITICAL"]
+INCIDENT_STATUS = Literal["open", "investigating", "contained", "resolved", "closed"]
+RESOLUTION = Literal["true_positive", "false_positive", "harmless"]
+
+
+class IncidentIn(Strict):
+    title: Annotated[str, Field(min_length=3, max_length=200)]
+    severity: SEVERITY
+    summary: Annotated[str, Field(max_length=5000)] = ""
+    alert_ids: list[UUID] = Field(default=[], max_length=50)
+
+
+class IncidentUpdate(Strict):
+    title: Annotated[str, Field(min_length=3, max_length=200)] | None = None
+    severity: SEVERITY | None = None
+    status: INCIDENT_STATUS | None = None
+    summary: Annotated[str, Field(max_length=5000)] | None = None
+    assignee: Annotated[str, Field(max_length=200)] | None = None
+    resolution: RESOLUTION | None = None
+    comment: Annotated[str, Field(max_length=2000)] = ""
+
+    @model_validator(mode="after")
+    def closed_needs_a_result(self):
+        if self.status == "closed" and not self.resolution:
+            raise ValueError("closing needs a resolution")
+        return self
+
+
+class LinkIn(Strict):
+    alert_id: UUID
+
+
+class EvidenceIn(Strict):
+    """A note, or a copy of an event, kept with the incident however long the event is kept."""
+
+    kind: Literal["note", "event"]
+    note: Annotated[str, Field(min_length=1, max_length=10000)] | None = None
+    event_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def one_of(self):
+        if (self.kind == "note") != (self.note is not None) or (self.kind == "event") != (
+            self.event_id is not None
+        ):
+            raise ValueError("a note needs `note`, an event needs `event_id`")
+        return self
+
+
+class ResponseIn(Strict):
+    kind: Literal["block_ip", "revoke_subject", "revoke_session", "revoke_token", "revoke_credential"]
+    target: Annotated[str, Field(min_length=1, max_length=256)]
+    minutes: int | None = Field(default=None, ge=5, le=10080)
+    reason: Annotated[str, Field(min_length=10, max_length=500)]
+
+    @model_validator(mode="after")
+    def target_fits(self):
+        if (self.kind == "block_ip") != (self.minutes is not None):
+            raise ValueError("a block needs `minutes`, and only a block has them")
+        if self.kind == "block_ip":
+            network = ipaddress.ip_network(self.target, strict=False)
+            # One address or a small network: a block of a whole provider is a policy, not a response.
+            if network.prefixlen < (24 if network.version == 4 else 64):
+                raise ValueError("at most a /24 (IPv4) or /64 (IPv6)")
+            if network.is_unspecified or network.is_loopback or network.is_multicast:
+                raise ValueError("not a client network")
+            self.target = str(network)
+        if self.kind == "revoke_credential":
+            self.target = str(UUID(self.target))
+        return self
+
+
+class DecisionComment(Strict):
+    comment: Annotated[str, Field(max_length=500)] = ""

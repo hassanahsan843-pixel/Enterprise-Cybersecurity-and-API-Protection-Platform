@@ -50,8 +50,8 @@ describe("navigation follows permissions", () => {
   it("shows nothing without permissions", () => {
     expect(allowed([])).toEqual([]);
   });
-  it("hides threats without alerts:read", () => {
-    expect(allowed(["events:read"]).map((p) => p.path)).toEqual(["/", "/traffic", "/events"]);
+  it("hides threats and incidents without their permissions", () => {
+    expect(allowed(["events:read"]).map((p) => p.path)).toEqual(["/", "/traffic", "/search", "/events"]);
   });
   it("platform administrators see no tenant pages", () => {
     expect(allowed(["tenants:read", "models:read"])).toEqual([]);
@@ -68,5 +68,36 @@ describe("requests per minute", () => {
     ];
     const points = perMinute(rows, since, 3);
     expect(points.map((p) => p.values)).toEqual([{ ALLOWED: 5 }, {}, { BLOCKED: 2 }]);
+  });
+});
+
+describe("incidents show evidence as text", () => {
+  it("hostile evidence, titles and targets", async () => {
+    const { Session } = await import("./session");
+    const { IncidentView } = await import("./pages/Incidents");
+    const { Route, Routes } = await import("react-router");
+    const hostile = HOSTILE[0]!;
+    const incident = {
+      id: "i1", title: hostile, severity: "HIGH", status: "open", summary: HOSTILE[1], assignee: hostile, resolution: null,
+      created_by: hostile, created_at: "2026-12-18T10:00:00Z", updated_at: "2026-12-18T10:00:00Z", closed_at: null,
+      alerts: [{ id: "a1", title: hostile, severity: "HIGH", entity_kind: "ip", entity_id: hostile, event_count: 1, last_seen: "2026-12-18T10:00:00Z" }],
+      evidence: HOSTILE.map((h, i) => ({ id: `e${i}`, seq: i, kind: "note", body: i % 2 ? { note: h } : { path: h }, added_by: h, added_at: "2026-12-18T10:00:00Z", previous: null, hash: "ab".repeat(32) })),
+      responses: [{ id: "r1", kind: "block_ip", target: hostile, minutes: 30, reason: hostile, state: "proposed", proposed_by: "someone", proposed_at: "2026-12-18T10:00:00Z", decided_by: null, decided_at: null, comment: null, result: null }],
+    };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) =>
+      new Response(JSON.stringify(String(url).endsWith("/verify") ? { intact: true, entries: 5 } : incident), { status: 200 })));
+    const me = { subject: "me", email: "me@x", role: "security_admin", permissions: ["incidents:read", "incidents:write", "responses:approve"], tenant_id: "t", auth_time: "", csrf_token: "c" };
+    const { container } = render(
+      <Session.Provider value={me}>
+        <MemoryRouter initialEntries={["/incidents/i1"]}>
+          <Routes><Route path="/incidents/:id" element={<IncidentView />} /></Routes>
+        </MemoryRouter>
+      </Session.Provider>,
+    );
+    await waitFor(() => expect(screen.getByText("Approve")).toBeTruthy());
+    noMarkup(container);
+    expect(container.textContent).toContain(hostile);
+    // Someone else's proposal: this administrator may approve it.
+    expect(screen.getByText("Reject")).toBeTruthy();
   });
 });

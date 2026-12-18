@@ -16,7 +16,7 @@ from sqlalchemy import (
     Uuid,
     text,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, CIDR, JSONB
 
 metadata = MetaData()
 
@@ -177,4 +177,27 @@ predictions = _t(
 drift = _t(
     "model_drift", _c("model_id", Uuid), _ts("computed_at"), _c("rows", Integer), _c("psi", JSONB),
     _c("flagged_share", Float),
+)  # fmt: skip
+incidents = _t(
+    "incidents", _id(), _c("tenant_id", Uuid), _c("title"), _c("severity"), _c("status"), _c("summary"),
+    _c("assignee"), _c("resolution"), _c("created_by"), _ts("created_at"), _ts("updated_at"),
+    Column("closed_at", TIMESTAMP(timezone=True)),
+)  # fmt: skip
+incident_alerts = _t(
+    "incident_alerts", _c("tenant_id", Uuid), _c("incident_id", Uuid), _c("alert_id", Uuid), _c("added_by"),
+    _ts("added_at"),
+)  # fmt: skip
+evidence = _t(
+    "incident_evidence", _id(), Column("seq", BigInteger, FetchedValue()), _c("tenant_id", Uuid),
+    _c("incident_id", Uuid), _c("kind"), _c("body", JSONB), _c("added_by"), _ts("added_at"), _c("previous"),
+    Column("hash", Text, FetchedValue()),
+)  # fmt: skip
+responses = _t(
+    "response_actions", _id(), _c("tenant_id", Uuid), _c("incident_id", Uuid), _c("kind"), _c("target"),
+    _c("minutes", Integer), _c("reason"), _c("state"), _c("proposed_by"), _ts("proposed_at"), _c("decided_by"),
+    Column("decided_at", TIMESTAMP(timezone=True)), _c("comment"), _c("result", JSONB),
+)  # fmt: skip
+ip_blocks = _t(
+    "ip_blocks", _id(), _c("tenant_id", Uuid), _c("cidr", CIDR), _c("reason"), _c("action_id", Uuid),
+    _c("created_by"), _c("approved_by"), _ts("created_at"), Column("expires_at", TIMESTAMP(timezone=True)),
 )  # fmt: skip

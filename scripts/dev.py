@@ -241,7 +241,7 @@ def down() -> None:
 def unit() -> None:
     """Go tests with a real Redis and Postgres, and the control plane tests."""
     env()
-    run("docker", "compose", "up", "-d", "--wait", "postgres", "redis", "kafka")
+    run("docker", "compose", "up", "-d", "--wait", "postgres", "redis", "kafka", "opensearch")
     # Control plane tests first: they also prepare the test database.
     run("docker", "compose", "run", "--rm", "--build", "control-plane-tests")
     run("docker", "compose", "run", "--rm", "--build", "--no-deps", "scanner-tests")
@@ -259,7 +259,8 @@ def unit() -> None:
     for user in ("ADMIN", "GATEWAY", "PROCESSOR", "DETECTOR", "FEATURES"):
         os.environ[f"TEST_KAFKA_{user}"] = secret[f"AEGIS_KAFKA_{user}_PASSWORD"]
     run(
-        "docker", "run", "--rm", "--network", "aegis_core", "--network", "aegis_events",
+        "docker", "run", "--rm", "--network", "aegis_core", "--network", "aegis_events", "--network", "aegis_search",
+        "-e", "TEST_OPENSEARCH_URL=http://opensearch:9200",
         "-e", "TEST_KAFKA_ADDR=kafka:9092", "-e", "TEST_KAFKA_ADMIN", "-e", "TEST_KAFKA_GATEWAY",
         "-e", "TEST_KAFKA_PROCESSOR", "-e", "TEST_KAFKA_DETECTOR", "-e", "TEST_KAFKA_FEATURES", "-e", "TEST_PLATFORM_URL", "-v", f"{ROOT / 'gateway'}:/src", "-w", "/src",
         "-v", "aegis-gocache:/go", "-e", "GOCACHE=/go/cache", "-e", "GOFLAGS=-tags=no_fs_access", "-e", "TEST_REDIS_ADDR=redis:6379",
@@ -335,6 +336,7 @@ def attack() -> None:
     run("docker", "compose", "up", "-d", "--no-deps", "--wait", "featurizer", "ml-worker")
     run("docker", "compose", "exec", "-T", "ml-worker", "python", "-c", ML_REACH)
     simulate("ml")
+    simulate("incident")
     zap()
     simulate("scan")
     run("docker", "compose", "stop", "zap")  # it needs a lot of memory

@@ -31,6 +31,9 @@ class Settings:
     bootstrap_admin: str = os.environ.get("AEGIS_BOOTSTRAP_ADMIN", "").lower()
     # Gateways answer dry runs here.
     gateway_admin_url: str = os.environ["AEGIS_GATEWAY_ADMIN_URL"]
+    # Search (G6b). Empty: search answers 503 and everything else works.
+    opensearch_url: str = os.environ.get("AEGIS_OPENSEARCH_URL", "")
+    search_prefix: str = os.environ.get("AEGIS_SEARCH_PREFIX", "events")
 
 
 settings = Settings()

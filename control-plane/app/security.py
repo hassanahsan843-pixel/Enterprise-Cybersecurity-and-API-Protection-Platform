@@ -36,8 +36,9 @@ READ = {
     "rules:read",
     "scans:read",
     "predictions:read",
+    "incidents:read",
 }
-ANALYSE = READ | {"alerts:write"}
+ANALYSE = READ | {"alerts:write", "incidents:write"}
 ROLE_PERMISSIONS: dict[str, set[str]] = {
     "security_analyst": ANALYSE,
     "security_admin": ANALYSE
@@ -53,6 +54,7 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
         "tokens:revoke",
         "members:read",
         "members:write",
+        "responses:approve",
     },
     # Runs the platform, not a tenant. It has no access to tenant data.
     "super_admin": {
