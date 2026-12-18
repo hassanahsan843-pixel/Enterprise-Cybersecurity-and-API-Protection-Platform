@@ -76,6 +76,9 @@ Anonymous internet client; authenticated customer; malicious or careless tenant 
 | T58 | Elevation of privilege | A model's score lets a request through, or a model is used before anyone has checked it | Shadow first; activation by a second person, enforced by the API and the database; one active model; its signal adds at most 10 points and only to refuse; authorization never reads a score | Proven |
 | T59 | Tampering | A model's bytes are swapped in the registry or stored under another file's hash | A database constraint compares the stored bytes with the hash; the worker checks again on every load and refuses a mismatch; a registered model cannot be edited | Proven |
 | T60 | Denial of service | The scoring worker fails, is slow or is compromised | It reaches only Kafka and the database, on internal networks; enforcement runs the whole attack suite with it stopped | Proven |
+| T61 | Tampering | Text an attacker controls (a path, a name, rule evidence) runs as script in an analyst's dashboard | React writes values as text; no raw HTML anywhere; a page policy that allows only the dashboard's own scripts; tests render hostile strings and check nothing runs | Proven (unit); browser test in G6d |
+| T62 | Information disclosure | The dashboard shows a page or data a role may not have | The navigation hides pages, but every request is authorised by the control plane; the route matrix covers the new routes for every role | Proven |
+| T63 | Denial of service | Many people watching live traffic load the database the pipeline writes to | One snapshot a second per tenant, shared by every viewer; three streams per session; streams end with the login | Proven |
 
 ## Accepted limits
 

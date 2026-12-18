@@ -44,3 +44,4 @@ ml/models/
 .DS_Store
 Thumbs.db
 *.log
+control-plane/app/static/

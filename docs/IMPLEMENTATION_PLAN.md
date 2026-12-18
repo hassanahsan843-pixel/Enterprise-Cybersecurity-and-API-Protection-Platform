@@ -793,6 +793,15 @@ Delivered in three parts:
 
 **Gate:** Playwright workflow passes; hostile event strings do not execute; direct API calls by a low role are refused; live view stable at 1,000 req/s; accessibility checks pass.
 
+Delivered in four parts:
+
+| Part | Build items | State |
+|---|---|---|
+| G6a | 1 and 3. Dashboard served by the control plane under a strict page policy; overview, live traffic, events, threats ([ADR 0019](adr/0019-dashboard.md)) | Complete |
+| G6b | 2 and 4. OpenSearch with a mandatory tenant filter; incidents, evidence, response actions with approval | |
+| G6c | 5 and 6. Policies, inventory, scanner, identity, tenants, ML analytics, reports, health, audit, settings | |
+| G6d | 7 and the gate. Attack graph; Playwright workflow, accessibility checks, live view at 1,000 req/s | |
+
 ### G7: Production engineering
 
 **Build**

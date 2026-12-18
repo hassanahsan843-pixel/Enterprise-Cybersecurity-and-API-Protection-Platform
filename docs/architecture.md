@@ -70,6 +70,8 @@ Where a `waf` policy applies, the OWASP Core Rule Set examines allowed requests 
 
 Operators log in through Keycloak with a password and a one-time code. Our own database decides their role and tenant ([ADR 0007](adr/0007-operator-login.md)). Keycloak has its own database on its own network.
 
+They work in the dashboard, which the control plane serves at its own address, `http://127.0.0.1:18000/` in the lab ([ADR 0019](adr/0019-dashboard.md)). The page may run only its own scripts and talk only to its own origin. Live traffic arrives as a server-sent event stream: exact counts from the database each second, and a sample of the newest events, shared by everyone watching a tenant.
+
 ## Changing a policy
 
 1. Someone proposes a version. Nothing changes yet. Switching a policy off is a version too.

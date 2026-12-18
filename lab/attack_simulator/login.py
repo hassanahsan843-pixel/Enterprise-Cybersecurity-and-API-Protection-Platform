@@ -88,7 +88,8 @@ class Browser:
 def operator(user: str) -> httpx.Client:
     """A control plane client, logged in as one of the lab's operators."""
     browser = Browser()
-    me = browser.log_in(user).raise_for_status().json()
+    browser.log_in(user).raise_for_status()  # ends on the dashboard's page
+    me = browser.http.get(f"{CONTROL}/auth/me").raise_for_status().json()
     session = {"aegis_session": browser.http.cookies["aegis_session"]}
     headers = {"X-CSRF-Token": me["csrf_token"]}
     return httpx.Client(base_url=CONTROL, timeout=10, cookies=session, headers=headers)

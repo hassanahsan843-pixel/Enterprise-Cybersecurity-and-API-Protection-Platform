@@ -111,7 +111,15 @@ def secrets() -> None:
 
 
 def sast() -> None:
-    configs = ["p/golang", "p/python", "p/dockerfile", "p/github-actions", "p/security-audit"]
+    configs = [
+        "p/golang",
+        "p/python",
+        "p/dockerfile",
+        "p/github-actions",
+        "p/security-audit",
+        "p/typescript",
+        "p/react",
+    ]
     flags = [f for c in configs for f in ("--config", c)]
     container(SEMGREP, "semgrep", "scan", "--error", "--metrics=off", "--quiet", *flags, ".")
 

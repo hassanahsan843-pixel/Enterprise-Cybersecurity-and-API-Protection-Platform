@@ -7,7 +7,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
-from app import bundle, inventory, scan_jobs
+from app import bundle, dashboard, inventory, scan_jobs
 from app.api import (
     alerts,
     apis,
@@ -22,6 +22,7 @@ from app.api import (
     rules,
     scans,
     tenants,
+    traffic,
     upstreams,
 )
 from app.db import dispose, platform_tx
@@ -55,7 +56,7 @@ app = FastAPI(title="Aegis control plane", version="0.1.0", lifespan=lifespan)
 @app.middleware("http")
 async def headers(request: Request, call_next):
     reply = await call_next(request)
-    reply.headers["Cache-Control"] = "no-store"
+    reply.headers.setdefault("Cache-Control", "no-store")
     reply.headers["X-Content-Type-Options"] = "nosniff"
     reply.headers["X-Frame-Options"] = "DENY"
     reply.headers["Referrer-Policy"] = "no-referrer"  # login addresses carry codes
@@ -97,6 +98,7 @@ for module in (
     rules,
     scans,
     tenants,
+    traffic,
     upstreams,
 ):
     v1.include_router(module.router)
@@ -104,3 +106,4 @@ app.include_router(v1)
 app.include_router(bundle.router)
 app.include_router(inventory.router)
 app.include_router(scan_jobs.router)
+dashboard.mount(app)

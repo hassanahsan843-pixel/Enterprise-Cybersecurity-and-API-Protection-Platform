@@ -70,7 +70,7 @@ async def callback(request: Request, state: str = "", code: str = "", error: str
             ))  # fmt: skip
     if not member:
         raise HTTPException(403, "This account has no access to the platform")
-    reply = RedirectResponse("/api/v1/auth/me", 303)
+    reply = RedirectResponse("/", 303)  # the dashboard
     reply.delete_cookie(LOGIN_COOKIE, **COOKIE_OPTIONS)
     reply.set_cookie(COOKIE, value, max_age=int(ABSOLUTE.total_seconds()), **COOKIE_OPTIONS)
     return reply

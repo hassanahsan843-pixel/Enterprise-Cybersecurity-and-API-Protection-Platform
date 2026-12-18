@@ -201,6 +201,22 @@ What the seed-7 results say, on 14,372 test rows (4 days):
 | Malformed feature rows | Each costs one row, not the worker |
 | Drift | Near zero for the same traffic, above 0.25 for a shifted input; computed only from 200 rows |
 
+## Dashboard
+
+The dashboard's type check and tests run inside the control-plane image build, so a failure stops the build.
+
+| Test | Result |
+|---|---|
+| Hostile strings in the event explorer and in record details (`<img onerror>`, `<script>`, `<svg onload>`, `javascript:`, `<iframe srcdoc>`) | Shown as text; no element created; no script ran |
+| The page, and links into it | Sent with a policy that allows only the dashboard's own scripts and styles, without `unsafe-inline`; the page has no inline script |
+| Missing API, internal and asset paths | A JSON 404, never the page |
+| Navigation | Shows only pages the role's permissions allow; a platform administrator sees no tenant pages |
+| Every route, for every role, and anonymously | The two new traffic routes are in the route matrix |
+| Traffic per minute | Counts only the caller's tenant |
+| Live traffic | Exact counts per decision from the database; up to ten sampled events; one snapshot a second shared by a tenant's viewers; text in events cannot start a stream message of its own |
+| A stream whose login is deleted | Ends with an `end` message within its recheck interval |
+| A fourth stream in one session | Refused with 429 |
+
 ## Load
 
 The table was measured for G1. Single later runs at 200 requests per second, p50 / p95 through the gateway:
