@@ -243,6 +243,20 @@ The dashboard's type check and tests run inside the control-plane image build, s
 | System health | Counts, bundle numbers and gateway names only; in the route matrix for every role |
 | Every page against the lab | Inventory, posture and drift; policy versions with approval by a second person; scans, issues and reports; people, keys and revocations; audit chain verified; rules and suppressions; ML comparison with alerts; tenants, health and model drift as the platform administrator |
 
+## Attack graph and browser tests
+
+| Test | Result |
+|---|---|
+| Graph around an incident | Its alert, the identity, its address and what it called, with request and refusal counts; a neighbour on the same address is shown; requests outside the window and another tenant's same-named identity are not |
+| A busy shared address | Stops at 60 nodes and says so; the incident's own identity is kept |
+| Another tenant asks for the graph | 404 |
+| The specification's workflow in Chromium | Passes: real Keycloak login, API registered, OpenAPI imported, policy proposed, approved by a second administrator, activated; customer traffic reaches the bank; the wrong role is refused six times; the refusal is found in search; the alert appears; an incident is opened from it; the graph shows the attacker and the endpoint; the record stays chained |
+| Hostile markup in paths, titles, summaries and notes | Shown as text on every page; no dialog, page error, CSP violation or injected element |
+| An analyst calls twelve administrator and platform routes with its own session | All refused; a change without the CSRF token is refused too |
+| axe-core, WCAG 2.2 A and AA | No violations on 14 tenant pages in both themes and on 3 platform pages; a record opens and closes by keyboard and focus returns to its row |
+| Live view while 1,000 req/s are offered (60 s) | Stayed live in two runs; the shown rate was 650 to 1,280 a second; at most 200 rows; longest main-thread task 56 ms; heap grew by 1 MB |
+| What the gateways completed at that offer, on the development laptop | 770 to 820 req/s in two runs, p95 about 0.8 s; the backend alone does 1,000 req/s at p95 66 ms. Gateway throughput stays open for G7 |
+
 ## Load
 
 The table was measured for G1. Single later runs at 200 requests per second, p50 / p95 through the gateway:

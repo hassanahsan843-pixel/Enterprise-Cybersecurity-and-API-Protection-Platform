@@ -84,6 +84,7 @@ Anonymous internet client; authenticated customer; malicious or careless tenant 
 | T66 | Repudiation | Evidence in an incident is edited or removed afterwards | Triggers chain every entry to the one before and refuse updates and deletes; no grant allows them; the chain can be checked at any time | Proven |
 | T67 | Elevation of privilege | One person, or one stolen session, blocks customers or revokes access through a response | A second administrator with a recent login must approve; the database refuses a decision by the proposer; blocks are limited to a /24 and 7 days and can be ended early | Proven |
 | T68 | Information disclosure | A platform administrator reads tenant traffic through the platform pages, or an analyst reaches administration through the dashboard | Each page is listed only for roles that may read its routes, and the server refuses the routes anyway; system health reports counts and bundle numbers, never tenant events; an API key's secret is shown once and only its hash is kept | Proven |
+| T69 | Information disclosure, tampering | The attack graph joins another tenant's requests into an incident, grows until the page or database stalls, or renders attacker-controlled labels as markup | Built inside the caller's tenant transaction under row-level security; one time-bounded query, at most 300 groups and 60 nodes; labels are text nodes and SVG titles; tested with a same-named identity in another tenant and with hostile labels, in unit tests and in a real browser | Proven |
 
 ## Accepted limits
 

@@ -36,7 +36,7 @@ export function Search() {
   function submit(e: FormEvent) {
     e.preventDefault();
     setPages([]);
-    setFilters(draft);
+    setFilters({ ...draft }); // a new object, so searching again refreshes
   }
   const pick = (name: keyof Filters, value: string) => {
     const next = { ...filters, [name]: value };
@@ -125,7 +125,7 @@ export function Search() {
             </thead>
             <tbody>
               {found.data.events.map((e) => (
-                <tr key={e.event_id} className="clickable" tabIndex={0} onClick={() => setOpen(e)} onKeyDown={(k) => k.key === "Enter" && setOpen(e)}>
+                <tr key={e.event_id} className="clickable" tabIndex={0} onClick={() => setOpen(e)} onKeyDown={(k) => { if (k.key === "Enter") { k.preventDefault(); setOpen(e); } }}>
                   <td>{when(e.occurred_at)}</td>
                   <td><Badge value={e.action} label={action(e.action)} /></td>
                   <td>{short(e.reason_code, 28)}</td>

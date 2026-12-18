@@ -74,7 +74,7 @@ They work in the dashboard, which the control plane serves at its own address, `
 
 Events are also copied into OpenSearch by `gateway indexer`, for search over 30 days ([ADR 0020](adr/0020-search-and-incidents.md)). Only the control plane queries it, adding the caller's tenant to every query. Incidents keep their evidence in a hash chain. A response, such as blocking an address or revoking access, needs a second administrator's approval. It then reaches gateways through the signed bundle, like any policy.
 
-The dashboard has one page per area of the API: policies, inventory, scanner, identity, audit, settings and ML analytics for a tenant, plus tenants, system health and the model registry for the platform. A page appears only for roles whose permissions cover its routes. That is a convenience, not the control: the routes refuse anyone else.
+The dashboard has one page per area of the API: policies, inventory, scanner, identity, audit, settings and ML analytics for a tenant, plus tenants, system health and the model registry for the platform. A page appears only for roles whose permissions cover its routes. That is a convenience, not the control: the routes refuse anyone else. An incident's attack graph is computed on request from Postgres: its alerts and evidence, the requests of those involved around that time, and others on the same addresses, within fixed limits ([ADR 0021](adr/0021-attack-graph-and-browser-tests.md)).
 
 ## Changing a policy
 

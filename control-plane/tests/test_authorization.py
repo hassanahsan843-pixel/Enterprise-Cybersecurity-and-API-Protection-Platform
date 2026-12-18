@@ -117,6 +117,7 @@ EXPECTED = {
     ("POST", f"{P}/incidents/{{incident_id}}/alerts"): "incidents:write",
     ("POST", f"{P}/incidents/{{incident_id}}/evidence"): "incidents:write",
     ("GET", f"{P}/incidents/{{incident_id}}/evidence/verify"): "incidents:read",
+    ("GET", f"{P}/incidents/{{incident_id}}/graph"): "incidents:read",
     ("POST", f"{P}/incidents/{{incident_id}}/responses"): "incidents:write",
     ("POST", f"{P}/incidents/{{incident_id}}/responses/{{response_id}}/approve"): "responses:approve",
     ("POST", f"{P}/incidents/{{incident_id}}/responses/{{response_id}}/reject"): "responses:approve",

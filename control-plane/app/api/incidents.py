@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, insert, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
+from app import graph
 from app.db import tenant_tx
 from app.models import DecisionComment, EvidenceIn, IncidentIn, IncidentUpdate, LinkIn, ResponseIn
 from app.security import Operator, audit, require
@@ -174,6 +175,13 @@ async def add_note_or_event(incident_id: UUID, body: EvidenceIn, op: Writer):
         entry = await add_evidence(c, op, incident_id, body.kind, content)
         await c.execute(update(incidents).where(incidents.c.id == incident_id).values(updated_at=func.now()))
     return entry
+
+
+@router.get("/incidents/{incident_id}/graph")
+async def attack_graph(incident_id: UUID, op: Reader):
+    """Who and what the incident touches, from this tenant's own records."""
+    async with tenant_tx(op.tenant_id) as c:
+        return await graph.around(c, await one_incident(c, incident_id))
 
 
 @router.get("/incidents/{incident_id}/evidence/verify")

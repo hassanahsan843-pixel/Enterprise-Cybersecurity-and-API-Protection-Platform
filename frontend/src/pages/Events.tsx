@@ -59,7 +59,7 @@ export function Events() {
             </thead>
             <tbody>
               {rows.map((e) => (
-                <tr key={e.event_id} className="clickable" tabIndex={0} onClick={() => setOpenId(e.event_id)} onKeyDown={(k) => k.key === "Enter" && setOpenId(e.event_id)}>
+                <tr key={e.event_id} className="clickable" tabIndex={0} onClick={() => setOpenId(e.event_id)} onKeyDown={(k) => { if (k.key === "Enter") { k.preventDefault(); setOpenId(e.event_id); } }}>
                   <td>{when(e.occurred_at)}</td>
                   <td>{e.event_type}</td>
                   <td><Badge value={e.action} label={action(e.action)} /></td>

@@ -216,3 +216,58 @@ async def test_incidents_stay_in_their_tenant(ingest, tenant, admin):
         assert (await stranger.post(f"{I}/{own}/alerts", json={"alert_id": theirs})).status_code == 404
     async with as_role("super_admin") as platform:
         assert (await platform.get(I)).status_code == 403
+
+
+async def test_the_attack_graph_connects_what_the_incident_touches(ingest, tenant, admin):
+    from app import graph
+
+    alert = await found(ingest, tenant, entity_kind="user", entity_id="eve", title="<script>x</script>")
+    await bundle.ensure_partitions()
+    t, other = UUID(tenant), UUID(await new_tenant())
+    e = {"principal_kind": "user", "route": "/api/v1/accounts/{account_id}"}
+    rows = [
+        event(t, principal_id="eve", source_ip="198.51.100.7", **e),
+        event(t, principal_id="eve", source_ip="198.51.100.7", action="ALLOWED", **e),
+        # Someone else from the same address: shown, one hop out.
+        event(t, principal_id="mallory", source_ip="198.51.100.7", **e),
+        # Eve elsewhere, long before: outside the window.
+        event(
+            t,
+            principal_id="eve",
+            source_ip="203.0.113.9",
+            occurred_at=datetime.now(UTC) - timedelta(days=3),
+            **e,
+        ),
+        # Another tenant's eve, at the same time and address.
+        event(other, principal_id="eve", source_ip="198.51.100.7", path="/theirs", **e),
+    ]
+    async with ingest.begin() as c:
+        await c.execute(insert(events), rows)
+    async with as_role("security_analyst", tenant) as analyst:
+        i = (await opened(analyst, alert_ids=[alert]))["id"]
+        shown = (await analyst.get(f"{I}/{i}/graph")).json()
+    ids = {n["id"] for n in shown["nodes"]}
+    assert {f"incident:{i}", f"alert:{alert}", "identity:user:eve", "address:198.51.100.7"} <= ids
+    assert "identity:user:mallory" in ids and "address:203.0.113.9" not in ids
+    called = next(
+        x for x in shown["edges"] if x["source"] == "identity:user:eve" and x["relation"] == "called"
+    )
+    assert (called["requests"], called["refused"]) == (2, 1)  # the other tenant's request is not counted
+    assert next(n for n in shown["nodes"] if n["kind"] == "alert")["label"] == "<script>x</script>"  # as data
+    async with as_role("security_analyst", str(other)) as stranger:
+        assert (await stranger.get(f"{I}/{i}/graph")).status_code == 404
+
+    # A busy incident stops at the cap and says so.
+    crowd = [
+        event(t, principal_id=f"bot-{n}", source_ip="198.51.100.7", **e)
+        for n in range(graph.MAX_NODES)
+        for _ in range(3)  # each busier than eve
+    ]
+    async with ingest.begin() as c:
+        await c.execute(insert(events), crowd)
+    async with as_role("security_analyst", tenant) as analyst:
+        busy = (await analyst.get(f"{I}/{i}/graph")).json()
+    assert len(busy["nodes"]) == graph.MAX_NODES and busy["truncated"] is True
+    # Eve's own requests survive, however busy the neighbours are.
+    own = [x for x in busy["edges"] if x["source"] == "identity:user:eve" and x["relation"] == "called"]
+    assert own and own[0]["requests"] == 2

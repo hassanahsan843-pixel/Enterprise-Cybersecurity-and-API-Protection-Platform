@@ -109,7 +109,7 @@ export function Threats() {
                 </thead>
                 <tbody>
                   {alerts.data.map((a) => (
-                    <tr key={a.id} className="clickable" tabIndex={0} onClick={() => setOpen(a)} onKeyDown={(k) => k.key === "Enter" && setOpen(a)}>
+                    <tr key={a.id} className="clickable" tabIndex={0} onClick={() => setOpen(a)} onKeyDown={(k) => { if (k.key === "Enter") { k.preventDefault(); setOpen(a); } }}>
                       <td><Badge value={a.severity} /></td>
                       <td>{short(a.title, 52)}</td>
                       <td className="mono">{a.entity_kind}: {short(a.entity_id, 24)}</td>

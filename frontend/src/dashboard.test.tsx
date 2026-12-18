@@ -94,7 +94,10 @@ describe("incidents show evidence as text", () => {
       responses: [{ id: "r1", kind: "block_ip", target: hostile, minutes: 30, reason: hostile, state: "proposed", proposed_by: "someone", proposed_at: "2026-12-18T10:00:00Z", decided_by: null, decided_at: null, comment: null, result: null }],
     };
     vi.stubGlobal("fetch", vi.fn(async (url: string) =>
-      new Response(JSON.stringify(String(url).endsWith("/verify") ? { intact: true, entries: 5 } : incident), { status: 200 })));
+      new Response(JSON.stringify(
+        String(url).endsWith("/verify") ? { intact: true, entries: 5 }
+          : String(url).endsWith("/graph") ? { nodes: [], edges: [], truncated: false, window: null }
+            : incident), { status: 200 })));
     const me = { subject: "me", email: "me@x", role: "security_admin", permissions: ["incidents:read", "incidents:write", "responses:approve"], tenant_id: "t", auth_time: "", csrf_token: "c" };
     const { container } = render(
       <Session.Provider value={me}>
@@ -134,5 +137,30 @@ describe("administration pages show their data as text", () => {
     const { container } = await page(<Policies />, () => policies);
     await waitFor(() => expect(screen.getByRole("table")).toBeTruthy());
     noMarkup(container);
+  });
+});
+
+describe("attack graph", () => {
+  it("lays out columns and shows hostile labels as text", async () => {
+    const { layout, COLUMNS } = await import("./components/Graph");
+    const nodes = [
+      { id: "incident:1", kind: "incident", label: HOSTILE[0]! },
+      { id: "alert:1", kind: "alert", label: HOSTILE[1]!, severity: "HIGH" },
+      { id: "identity:user:eve", kind: "identity", label: HOSTILE[2]! },
+      { id: "address:198.51.100.7", kind: "address", label: "198.51.100.7" },
+    ];
+    const graph = { nodes, edges: [{ source: "identity:user:eve", target: "address:198.51.100.7", relation: "from", requests: 3, refused: 1 }], truncated: false, window: null };
+    const { place } = layout(graph);
+    expect(place["alert:1"]!.x).toBeGreaterThan(place["incident:1"]!.x);
+    expect(COLUMNS.indexOf("address")).toBeGreaterThan(COLUMNS.indexOf("identity"));
+    const { IncidentGraph } = await import("./components/Graph");
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(graph), { status: 200 })));
+    const { container } = render(<IncidentGraph incident="1" />);
+    await waitFor(() => expect(container.querySelector("svg.graph")).toBeTruthy());
+    expect(container.querySelectorAll("svg")).toHaveLength(1); // only the graph's own
+    expect(container.querySelector("img, script, iframe, foreignObject, a")).toBeNull();
+    expect((window as unknown as { __owned?: number }).__owned).toBeUndefined();
+    expect([...container.querySelectorAll("svg.graph g title")].map((t) => t.textContent)).toContain(HOSTILE[2]);
+    expect(screen.getByRole("table", { name: "Attack graph links" }).textContent).toContain("198.51.100.7");
   });
 });

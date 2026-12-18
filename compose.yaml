@@ -494,6 +494,19 @@ services:
     volumes: ["./tests/load:/scripts:ro"]
     entrypoint: [k6, run, --quiet]
 
+  # The dashboard in a real browser: the specification's workflow, hostile
+  # strings, low roles and accessibility (tests in e2e/).
+  e2e:
+    build: ./e2e
+    image: aegis-e2e:local
+    profiles: [run]
+    networks: [edge, core, lab]
+    shm_size: 1gb
+    environment:
+      AEGIS_LAB_PASSWORD: ${AEGIS_LAB_PASSWORD:?}
+      AEGIS_LAB_OTP_SECRET: ${AEGIS_LAB_OTP_SECRET:?}
+      LIVE: ${LIVE:-}
+
 networks:
   edge:
   core:

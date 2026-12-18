@@ -28,12 +28,24 @@ const scenario = (exec, startTime) => ({
 
 export const options = {
   setupTimeout: "120s",
-  scenarios: { direct: scenario("toBackend", "0s"), gateway: scenario("toGateway", DURATION) },
+  // ONLY=gateway or ONLY=direct: one of them, from the start, as load behind another test.
+  scenarios:
+    __ENV.ONLY === "gateway"
+      ? { gateway: scenario("toGateway", "0s") }
+      : __ENV.ONLY === "direct"
+        ? { direct: scenario("toBackend", "0s") }
+        : { direct: scenario("toBackend", "0s"), gateway: scenario("toGateway", DURATION) },
+  // Behind another test (ONLY set), only safety counts: no attack allowed, no wrong answer.
+  // Speed is measured by the full run, on its own.
   thresholds: {
     attacks_allowed: ["count==0"],
     wrong_answers: ["count==0"],
-    dropped_iterations: ["count<50"] /* k6 fell behind: the numbers would be too good */,
-    via_gateway: ["p(95)<100"], // generous: shared laptops and CI runners vary
+    ...(__ENV.ONLY
+      ? {}
+      : {
+          dropped_iterations: ["count<50"] /* k6 fell behind: the numbers would be too good */,
+          via_gateway: ["p(95)<100"], // generous: shared laptops and CI runners vary
+        }),
   },
   summaryTrendStats: ["med", "p(95)", "p(99)", "max"],
 };

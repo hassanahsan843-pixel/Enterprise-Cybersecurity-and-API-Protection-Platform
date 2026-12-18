@@ -16,7 +16,8 @@ export function Table<T>({
 }) {
   if (rows.length === 0) return <p className="muted">{empty}</p>;
   return (
-    <div className="table-wrap">
+    // Focusable when its rows are not, so a keyboard can scroll it.
+    <div className="table-wrap" {...(onOpen ? {} : { tabIndex: 0, role: "region", "aria-label": label })}>
       <table aria-label={label}>
         <thead>
           <tr>{columns.map((c) => <th key={c.label}>{c.label}</th>)}</tr>
@@ -28,7 +29,7 @@ export function Table<T>({
               className={onOpen ? "clickable" : undefined}
               tabIndex={onOpen ? 0 : undefined}
               onClick={onOpen ? () => onOpen(row) : undefined}
-              onKeyDown={onOpen ? (k) => k.key === "Enter" && onOpen(row) : undefined}
+              onKeyDown={onOpen ? (k) => { if (k.key === "Enter") { k.preventDefault(); onOpen(row); } } : undefined}
             >
               {columns.map((c) => <td key={c.label} className={c.mono ? "mono" : undefined}>{c.value(row)}</td>)}
             </tr>

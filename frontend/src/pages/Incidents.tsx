@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { ApiError, get, send } from "../api";
+import { IncidentGraph } from "../components/Graph";
 import { Badge, Status, useLoad } from "../components/ui";
 import { short, when } from "../format";
 import { can } from "../nav";
@@ -100,7 +101,7 @@ export function Incidents() {
             </thead>
             <tbody>
               {list.data.map((i) => (
-                <tr key={i.id} className="clickable" tabIndex={0} onClick={() => navigate(`/incidents/${i.id}`)} onKeyDown={(k) => k.key === "Enter" && navigate(`/incidents/${i.id}`)}>
+                <tr key={i.id} className="clickable" tabIndex={0} onClick={() => navigate(`/incidents/${i.id}`)} onKeyDown={(k) => { if (k.key === "Enter") { k.preventDefault(); navigate(`/incidents/${i.id}`); } }}>
                   <td><Badge value={i.severity} /></td>
                   <td>{short(i.title, 60)}</td>
                   <td><Badge value={STATUS_TONE[i.status] ?? "info"} label={i.status} /></td>
@@ -357,6 +358,7 @@ export function IncidentView() {
               </table>
             )}
           </section>
+          <IncidentGraph incident={incident.id} />
           <Responses incident={incident} reload={detail.reload} />
           <Evidence incident={incident} />
         </>
