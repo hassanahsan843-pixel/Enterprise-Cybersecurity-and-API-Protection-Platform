@@ -7,6 +7,7 @@ containers, so nothing unsigned has to run on the host (see ADR 0005).
 """
 
 import hmac
+import json
 import os
 import re
 import shutil
@@ -460,6 +461,115 @@ def provider_outage() -> None:
         sys.exit(f"the identity provider drill failed ({simulator.returncode})")
 
 
+KEEP_BACKUPS = 3
+RPO_S, RTO_S = 15 * 60, 60 * 60  # the plan's targets
+
+
+def psql(sql: str) -> str:
+    return subprocess.run(
+        ["docker", "compose", "exec", "-T", "-u", "postgres", "postgres", "psql", "-d", "aegis", "-tAc", sql],
+        cwd=ROOT, check=True, capture_output=True, text=True,
+    ).stdout.strip()  # fmt: skip
+
+
+def in_postgres(script: str) -> str:
+    return subprocess.run(
+        ["docker", "compose", "exec", "-T", "-u", "postgres", "postgres", "sh", "-c", script],
+        cwd=ROOT, check=True, capture_output=True, text=True,
+    ).stdout.strip()  # fmt: skip
+
+
+def backup() -> None:
+    """A base backup, checked against its manifest; older ones and the WAL they alone need are removed."""
+    name = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
+    in_postgres(
+        f"pg_basebackup -D /backup/base/{name} -Fp -X stream -c fast && pg_verifybackup -q /backup/base/{name}"
+    )
+    kept = in_postgres("ls -1 /backup/base").split()
+    for old in kept[:-KEEP_BACKUPS]:
+        in_postgres(f"rm -rf /backup/base/{old}")
+    oldest = kept[-KEEP_BACKUPS:][0]
+    first_wal = in_postgres(
+        f"sed -n 's/^START WAL LOCATION: .* (file \\(.*\\))$/\\1/p' /backup/base/{oldest}/backup_label"
+    )
+    in_postgres(f"pg_archivecleanup /backup/wal {first_wal}")
+    size = in_postgres(f"du -sm /backup/base/{name} | cut -f1")
+    print(
+        f"backup {name}: {size} MB, verified against its manifest; {min(len(kept), KEEP_BACKUPS)} kept",
+        flush=True,
+    )
+
+
+def restore_drill() -> None:
+    """Lose the database under traffic, restore it, and check that what came back is whole."""
+    run_id = token_hex(4)
+
+    def simulate(*args: str) -> None:
+        run("docker", "compose", "run", "--rm", "--no-deps", "simulator", *args)
+
+    def mark(phase: str) -> str:
+        printed = subprocess.run(
+            ["docker", "compose", "run", "--rm", "--no-deps", "-T", "simulator", "restore", "mark", run_id, phase],
+            cwd=ROOT, check=True, capture_output=True, text=True,
+        ).stdout  # fmt: skip
+        return json.loads(printed.strip().splitlines()[-1])["head"]
+
+    heads = [mark("before")]
+    backup()
+    heads.append(mark("after"))
+    # A heartbeat committed twice a second until the disk is lost: the newest one
+    # restored says how much was lost. Events are no measure: Kafka keeps them.
+    psql("CREATE TABLE IF NOT EXISTS restore_drill_ticks (at timestamptz NOT NULL)")
+    ticker = subprocess.Popen(
+        ["docker", "compose", "exec", "-T", "-u", "postgres", "postgres", "psql", "-q", "-d", "aegis"],
+        cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True,
+    )  # fmt: skip
+    assert ticker.stdin
+    ticker.stdin.write("INSERT INTO restore_drill_ticks VALUES (clock_timestamp()) \\watch 0.5\n")
+    ticker.stdin.flush()
+    traffic = ["docker", "compose", "run", "--rm", "--no-deps", "-e", "RATE=50", "-e", "DURATION=300s"]
+    traffic += ["-e", "ONLY=gateway", "load", "/scripts/gateway.js"]
+    print("+", " ".join(traffic), "(in the background)", flush=True)
+    with subprocess.Popen(traffic, cwd=ROOT, stdout=subprocess.DEVNULL) as load:
+        time.sleep(75)  # longer than archive_timeout, so the second incident is archived
+        archived = in_postgres("ls /backup/wal | grep -vc history")
+        print(f"{archived} WAL segments archived; losing the database now", flush=True)
+        lost_at = time.time()
+        # A crash, not a shutdown: a clean stop would archive the last WAL first.
+        run("docker", "compose", "kill", "postgres")
+        run("docker", "compose", "rm", "--force", "postgres")
+        run("docker", "volume", "rm", "aegis_postgres")
+        latest = subprocess.run(
+            ["docker", "compose", "run", "--rm", "--no-deps", "--entrypoint", "ls", "postgres", "/backup/base"],
+            cwd=ROOT, check=True, capture_output=True, text=True,
+        ).stdout.split()[-1]  # fmt: skip
+        data = "/var/lib/postgresql/18/docker"
+        run("docker", "compose", "run", "--rm", "--no-deps", "--entrypoint", "sh", "postgres", "-c",
+            f"mkdir -p {data} && cp -a /backup/base/{latest}/. {data}/ && touch {data}/recovery.signal"
+            f" && chown -R postgres:postgres /var/lib/postgresql && chmod 700 {data}")  # fmt: skip
+        run("docker", "compose", "up", "-d", "--no-deps", "--wait", "postgres")
+        while psql("SELECT pg_is_in_recovery()") != "f":
+            time.sleep(1)
+        # Only what stopped with the database; nothing else is recreated.
+        run("docker", "compose", "up", "-d", "--wait", "--no-recreate")
+        recovered_at = time.time()
+        newest = float(psql("SELECT extract(epoch FROM max(at)) FROM restore_drill_ticks"))
+        psql("DROP TABLE restore_drill_ticks")
+        ticker.kill()
+        load.terminate()
+    lost_s, took_s = lost_at - newest, recovered_at - lost_at
+    print(f"data lost: the last {lost_s:.1f} s of writes (target {RPO_S // 60} min)", flush=True)
+    print(
+        f"recovery: {took_s:.0f} s from losing the disk to serving again (target {RTO_S // 60} min)",
+        flush=True,
+    )
+    simulate("restore", "check", run_id, *heads)
+    simulate("degraded", "recovered")
+    if lost_s > RPO_S or took_s > RTO_S:
+        sys.exit("restore drill: a target was missed")
+    print("PASS  restored within both targets, chains intact", flush=True)
+
+
 def dlq() -> None:
     """List events that could not be processed. `dlq-replay` sends them through again."""
     run("docker", "compose", "run", "--rm", "--no-deps", "topics", "dlq")
@@ -573,10 +683,11 @@ def browser() -> None:
 
 
 def e2e() -> None:
-    """A fresh platform: attacked, with dependencies stopped, under load, then in a browser."""
+    """A fresh platform: attacked, with dependencies stopped, its database lost and restored, under load, then in a browser."""
     down()
     up()
     attack()
+    restore_drill()
     load()
     browser()
 
@@ -607,6 +718,8 @@ STEPS = (
     dlq_replay,
     load,
     capacity,
+    backup,
+    restore_drill,
     browser,
     e2e,
     check,

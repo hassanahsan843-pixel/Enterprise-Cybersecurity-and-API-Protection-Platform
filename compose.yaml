@@ -20,9 +20,31 @@ services:
       AEGIS_PLATFORM_PASSWORD: ${AEGIS_PLATFORM_PASSWORD:?}
       AEGIS_INGEST_PASSWORD: ${AEGIS_INGEST_PASSWORD:?}
     networks: [core, scoring]
+    # Every finished WAL segment is copied to the backup volume, at least once a
+    # minute when quiet: at most about a minute of data is lost with the disk.
+    # restore_command is only used while recovering (dev.py restore-drill).
+    entrypoint:
+      - sh
+      - -c
+      - mkdir -p /backup/wal /backup/base && chown postgres:postgres /backup /backup/wal /backup/base && exec docker-entrypoint.sh "$$@"
+      - postgres-with-archive
+    command:
+      - postgres
+      - -c
+      - wal_level=replica
+      - -c
+      - archive_mode=on
+      - -c
+      - archive_command=test ! -f /backup/wal/%f && cp %p /backup/wal/%f.tmp && mv /backup/wal/%f.tmp /backup/wal/%f
+      - -c
+      - archive_timeout=60
+      - -c
+      - restore_command=cp /backup/wal/%f %p
     volumes:
       - ./database/init:/docker-entrypoint-initdb.d:ro
       - postgres:/var/lib/postgresql
+      # A separate volume here; off this machine, and encrypted, in production (G7d).
+      - backups:/backup
     healthcheck:
       # TCP, not the socket: the temporary server used during setup has no TCP.
       test: [CMD, pg_isready, -h, 127.0.0.1, -U, postgres, -d, aegis]
@@ -538,6 +560,7 @@ networks:
 
 volumes:
   postgres:
+  backups: # base backups and archived WAL
   identity:
   kafka:
   opensearch:
