@@ -306,6 +306,17 @@ The suite is not part of `check`: its numbers depend on the machine. Running it 
 | Event directory full | Kafka stopped and the directory limited to 256 KiB: requests decided as usual, the health page warns once it is 80 % full. Only events are lost, never a decision, and they are counted by kind |
 | Clock drift | Each gateway sends its clock with every policy request; the health page shows the offset and warns beyond 2 s. Containers share the host clock, so the live check confirms agreement and a unit test the warning |
 
+## Restore drill
+
+`dev.py restore-drill` writes an incident with an evidence chain, takes a base backup, writes a second incident, then keeps 50 requests a second and a heartbeat row every half second going. It kills Postgres with SIGKILL, deletes its volume, and restores from the backup and the WAL archive. It passes when:
+
+- both incidents are back with exactly the chain heads they had when written;
+- both tenants' audit chains verify;
+- the platform recovers;
+- the newest heartbeat restored is within 15 minutes of the crash, and service is back within an hour.
+
+The [backup and recovery](backup-recovery.md) page has the last result and the manual steps.
+
 ## Faults these tests found
 
 | Found by | Fault | Fix |
@@ -334,3 +345,5 @@ The suite is not part of `check`: its numbers depend on the machine. Running it 
 | Unit test | A batch of events too large for the space left on disk was lost entirely | Written in parts of ten; only what does not fit is lost |
 | Unit test | Clock drift was measured after building the bundle, so a slow build looked like drift | Measured when the request arrives |
 | Outage drill | After gateways were replaced, the health page stayed red for an hour because of their old names | Silent for 5 minutes means gone: listed, not counted |
+| Restore drill | The first version stopped Postgres cleanly, which archives the last WAL, and showed 0.1 s of loss | Killed with SIGKILL, as a crash: 23 s |
+| Restore drill | Measured with events, data loss came out negative: Kafka kept the outage's events and they were stored after the restore | A heartbeat table measures it |
