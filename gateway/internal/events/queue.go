@@ -3,6 +3,7 @@ package events
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -20,10 +21,23 @@ const (
 var queueSize = 50_000
 
 var (
-	lost    = promauto.NewCounterVec(prometheus.CounterOpts{Name: "aegis_events_lost_total", Help: "Events that will never arrive, by kind and cause."}, []string{"kind", "cause"})
-	sent    = promauto.NewCounter(prometheus.CounterOpts{Name: "aegis_events_sent_total", Help: "Events the broker confirmed."})
-	spooled = promauto.NewCounter(prometheus.CounterOpts{Name: "aegis_events_spooled_total", Help: "Events written to disk because the broker was unavailable."})
+	lost     = promauto.NewCounterVec(prometheus.CounterOpts{Name: "aegis_events_lost_total", Help: "Events that will never arrive, by kind and cause."}, []string{"kind", "cause"})
+	sent     = promauto.NewCounter(prometheus.CounterOpts{Name: "aegis_events_sent_total", Help: "Events the broker confirmed."})
+	spooled  = promauto.NewCounter(prometheus.CounterOpts{Name: "aegis_events_spooled_total", Help: "Events written to disk because the broker was unavailable."})
+	spoolUse = promauto.NewGauge(prometheus.GaugeOpts{Name: "aegis_events_spool_ratio", Help: "How full the event directory is, from 0 to 1, for all gateways sharing it."})
 )
+
+// SetSpoolLimit changes how much the gateways sharing the event directory may
+// write to it. Used by the disk-full drill.
+func SetSpoolLimit(bytes int64) { spoolTotal = bytes }
+
+// SpoolPercent says how full the event directory is. Reported to the control
+// plane, so the dashboard warns before important events are lost.
+func (q *Queue) SpoolPercent() int {
+	ratio := min(float64(q.spool.used())/float64(spoolTotal), 1)
+	spoolUse.Set(ratio)
+	return int(ratio * 100)
+}
 
 func lose(e Event, cause string) {
 	kind := "ordinary"
@@ -153,14 +167,17 @@ func (q *Queue) save(list []Event) {
 	if len(list) == 0 {
 		return
 	}
-	if err := q.spool.append(list); err != nil {
-		slog.Error("events could not be saved", "error", err, "events", len(list))
-		for _, e := range list {
-			lose(e, "disk")
+	// In small parts, so a nearly full directory still takes what fits.
+	for part := range slices.Chunk(list, 10) {
+		if err := q.spool.append(part); err != nil {
+			slog.Error("events could not be saved", "error", err, "events", len(part))
+			for _, e := range part {
+				lose(e, "disk")
+			}
+			continue
 		}
-		return
+		spooled.Add(float64(len(part)))
 	}
-	spooled.Add(float64(len(list)))
 }
 
 func drain(ch chan Event, limit int) []Event {

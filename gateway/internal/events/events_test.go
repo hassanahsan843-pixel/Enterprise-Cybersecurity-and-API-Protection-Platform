@@ -150,6 +150,25 @@ func TestLimits(t *testing.T) {
 	}
 }
 
+// A full disk is reported before it is full, and costs only events, never a request.
+func TestAFullDiskIsReported(t *testing.T) {
+	defer func(size int64) { spoolTotal = size }(spoolTotal)
+	spoolTotal = 40_000
+	b, dir := &broker{got: map[uuid.UUID]int{}, down: true}, t.TempDir()
+	q := NewQueue(b, dir)
+	defer q.Close(context.Background())
+	if q.SpoolPercent() != 0 {
+		t.Error("an empty directory is not empty")
+	}
+	for range 500 {
+		q.Emit(event("BLOCKED")) // never waits, whatever the disk does
+	}
+	eventually(t, "a full directory", func() bool { return q.SpoolPercent() >= 80 })
+	if got := q.SpoolPercent(); got > 100 {
+		t.Errorf("%d%% full", got)
+	}
+}
+
 func TestFilesInUseAreLeftAlone(t *testing.T) {
 	dir := t.TempDir()
 	writer, other := newSpool(dir), newSpool(dir)

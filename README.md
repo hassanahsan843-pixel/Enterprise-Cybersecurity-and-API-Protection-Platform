@@ -13,7 +13,7 @@ An inline security platform for APIs. It sits between clients and backend servic
 | G4 | Vulnerability assessment | Complete |
 | G5 | Machine learning | Complete: data, models, and scoring in shadow, then as a capped signal |
 | G6 | SOC dashboard | Complete: overview, live traffic, events and threats (G6a); search, incidents and approved responses (G6b); policies, inventory, scanner, identity, audit, settings and platform pages (G6c); attack graph and browser tests (G6d) |
-| G7 | Production engineering | In progress: load suite, backend connection cap, identity provider, database and search outage drills (G7a) |
+| G7 | Production engineering | In progress: load suite, backend connection cap, identity provider, database and search outage drills (G7a); zero-error rolling gateway restart, backend circuit breaker, clock drift and disk-full warnings (G7b) |
 
 ## Try it
 

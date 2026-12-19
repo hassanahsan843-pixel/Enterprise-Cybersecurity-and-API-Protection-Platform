@@ -23,6 +23,8 @@ import (
 	"github.com/redis/go-redis/v9"
 	"golang.org/x/time/rate"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/health"
+	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/auth"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/bundle"
@@ -151,6 +153,10 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("AEGIS_POLICY_MAX_AGE: %w", err)
 	}
+	drain, err := time.ParseDuration(env("AEGIS_DRAIN", "3s"))
+	if err != nil {
+		return fmt.Errorf("AEGIS_DRAIN: %w", err)
+	}
 	flood, err := strconv.Atoi(env("AEGIS_FLOOD_RPS", "200"))
 	if err != nil {
 		return fmt.Errorf("AEGIS_FLOOD_RPS: %w", err)
@@ -163,6 +169,13 @@ func run() error {
 		return err
 	}
 	defer broker.Close()
+	if limit := os.Getenv("AEGIS_SPOOL_LIMIT_BYTES"); limit != "" {
+		n, err := strconv.ParseInt(limit, 10, 64)
+		if err != nil || n <= 0 {
+			return fmt.Errorf("AEGIS_SPOOL_LIMIT_BYTES: %q", limit)
+		}
+		events.SetSpoolLimit(n)
+	}
 	sink := events.NewQueue(pipeline.Sender{Client: broker}, env("AEGIS_SPOOL_DIR", "/data/spool"))
 
 	rdb := redisFromEnv()
@@ -176,7 +189,7 @@ func run() error {
 	policies := &bundle.Client{
 		URL: env("AEGIS_BUNDLE_URL", "http://control-plane:8000/internal/v1/bundle"), Token: token,
 		File: env("AEGIS_BUNDLE_FILE", "/data/bundle.json"), Interval: 2 * time.Second, OnChange: verifier.Purge,
-		Key: trusted, Node: host, MaxAge: maxAge,
+		Key: trusted, Node: host, MaxAge: maxAge, Spool: sink.SpoolPercent,
 	}
 	go policies.Run(ctx)
 
@@ -186,6 +199,7 @@ func run() error {
 	}
 	watcher.Run()
 
+	var draining atomic.Bool
 	server := grpc.NewServer(grpc.MaxConcurrentStreams(10_000))
 	extprocv3.RegisterExternalProcessorServer(server, &proxy.Server{
 		Engine: &engine.Engine{
@@ -197,8 +211,26 @@ func run() error {
 		Sink: sink, GatewayID: host, Signer: signer, Firewall: watcher,
 	})
 	accesslogv3.RegisterAccessLogServiceServer(server, &proxy.AccessLog{Snapshot: policies.Snapshot, Sink: sink, GatewayID: host})
+	// Envoy asks this every second and sends requests only to gateways that
+	// say they are serving: ready once policies are loaded, no longer once
+	// stopping. That is what lets a gateway be replaced without a failed request.
+	checks := health.NewServer()
+	healthpb.RegisterHealthServer(server, checks)
+	checks.SetServingStatus("", healthpb.HealthCheckResponse_NOT_SERVING)
+	go func() {
+		for tick := time.NewTicker(500 * time.Millisecond); ; {
+			if !draining.Load() && policies.Snapshot() != nil {
+				checks.SetServingStatus("", healthpb.HealthCheckResponse_SERVING)
+			}
+			select {
+			case <-ctx.Done():
+				tick.Stop()
+				return
+			case <-tick.C:
+			}
+		}
+	}()
 
-	var draining atomic.Bool
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", promhttp.Handler())
 	mux.HandleFunc("GET /healthz", func(http.ResponseWriter, *http.Request) {})
@@ -226,8 +258,12 @@ func run() error {
 		return err
 	case <-ctx.Done():
 	}
-	// Finish requests in flight, then write what is still buffered.
+	// Tell Envoy first and keep answering until it has stopped sending new
+	// requests here; then finish those in flight and write what is buffered.
 	draining.Store(true)
+	checks.SetServingStatus("", healthpb.HealthCheckResponse_NOT_SERVING)
+	slog.Info("draining", "for", drain)
+	time.Sleep(drain)
 	done := make(chan struct{})
 	go func() { server.GracefulStop(); close(done) }()
 	select {

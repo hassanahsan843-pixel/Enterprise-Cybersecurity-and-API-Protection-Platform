@@ -900,6 +900,7 @@ LABELS = {
     "keycloak": "identity provider down",
     "postgres": "database down",
     "opensearch": "search down",
+    "disk-full": "event directory full",
 }
 
 
@@ -952,6 +953,28 @@ def search_catches_up(run: str) -> None:
     total = analyst.get("/search/events", params=params).json()["total"]
     problems = [] if total == DENIED else [f"{total} events for {DENIED} requests"]
     report("[search down] search catches up", problems, f"all {DENIED} after {time.monotonic() - began:.0f}s")
+
+
+def disk_full(run: str) -> None:
+    """Kafka down and a small event directory: it fills, enforcement does not notice, the dashboard warns."""
+    me = BANK_A | identity("customer-200", sub=f"disk-{run}")
+    began, codes = time.monotonic(), set()
+    for _ in range(400):
+        codes.add(httpx.get(f"{GATEWAY}/api/v1/accounts/acc-1001", headers=me, timeout=10).status_code)
+    each = (time.monotonic() - began) / 400
+    problems = [] if codes == {403} else [f"answers {codes}"]
+    if each > 0.1:
+        problems.append(f"{each * 1000:.0f} ms each")
+    report("[event directory full] requests are decided as usual", problems, f"{each * 1000:.1f} ms each")
+    admin = operator("platform-admin")
+
+    def warned():
+        health = admin.get("/platform/health").raise_for_status().json()
+        return health if not health["disk_ok"] else None
+
+    health = wait_until(warned, 30, "the dashboard to warn about the event directory")
+    fullest = max(g["spool_pct"] or 0 for g in health["gateways"])
+    report("[event directory full] the dashboard warns", [], f"{fullest}% full")
 
 
 def reachable(address: str) -> bool:
@@ -1033,6 +1056,28 @@ def degraded(case: str) -> None:
         expect("unknown owner, no access", reply.status_code, 503)
         reason = event_for(operator("bank-b-analyst"), reply.headers["x-request-id"])["reason_code"]
         report("[backend down] the event says why", [] if reason == "OWNER_UNAVAILABLE" else [reason], reason)
+        # A public endpoint, so the request reaches the stopped bank.
+        replies = [
+            http.get(f"{GATEWAY}/api/v1/branches", headers={"Host": "bank-b.lab.test"}) for _ in range(10)
+        ]
+        problems = []
+        for r in replies:
+            body = r.json() if r.headers.get("content-type", "").endswith("json") else {}
+            if r.status_code not in (502, 503, 504) or body.get("request_id") != r.headers.get(
+                "x-request-id"
+            ):
+                problems.append(f"{r.status_code} {r.text[:60]!r}")
+            if any(word in r.text.lower() for word in ("upstream", "connect", "reset", "envoy")):
+                problems.append(f"says too much: {r.text[:60]!r}")
+        report(
+            "[backend down] a generic answer with the request ID", problems[:3], str(replies[-1].status_code)
+        )
+        slowest = max(r.elapsed.total_seconds() for r in replies[5:])
+        report(
+            "[backend down] the answer is quick",
+            [] if slowest < 0.5 else [f"{slowest:.2f}s"],
+            f"{slowest * 1000:.0f} ms",
+        )
     elif case == "keycloak":
         # Logged in before the provider stops; scripts/dev.py waits for READY.
         analyst = operator("bank-a-analyst")
@@ -1057,6 +1102,20 @@ def degraded(case: str) -> None:
     elif case == "recovered":
         wait_until(lambda: read("acc-1002", me) == 200 and pay() in (201, 429), 40, "recovery")
         report("service recovered", [])
+        admin = operator("platform-admin")
+
+        def settled():
+            # Only gateways asking now: drills replace containers, whose names stay listed a while.
+            health = admin.get("/platform/health").json()
+            live = [g for g in health["gateways"] if g["silent_s"] < 30]
+            return (health, live) if len(live) >= 2 and all(g["spool_pct"] == 0 for g in live) else None
+
+        health, live = wait_until(settled, 60, "gateways with drained event directories")
+        offsets = [g["clock_offset_ms"] for g in live] + [health["database_clock_offset_ms"]]
+        problems = [] if all(abs(o) <= health["clock_limit_ms"] for o in offsets) else [f"offsets {offsets}"]
+        report(
+            "clocks agree and event directories are drained", problems, f"largest {max(map(abs, offsets))} ms"
+        )
     else:
         raise SystemExit(__doc__)
 
@@ -1074,6 +1133,8 @@ match sys.argv[1:]:
         incident.main(report)
     case ["degraded", "events-arrive", run]:
         events_arrive(run)
+    case ["degraded", "disk-full", run]:
+        disk_full(run)
     case ["degraded", "opensearch", run]:
         search_down(run)
     case ["degraded", "search-catches-up", run]:

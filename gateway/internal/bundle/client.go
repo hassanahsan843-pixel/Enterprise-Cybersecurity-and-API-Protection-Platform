@@ -40,6 +40,8 @@ type Client struct {
 	Key              ed25519.PublicKey // the control plane's
 	Node             string
 	MaxAge           time.Duration
+	// Spool, if set, says how full the event directory is, in percent.
+	Spool func() int
 
 	http      http.Client
 	etag      string
@@ -145,6 +147,11 @@ func (c *Client) poll(ctx context.Context) error {
 	req.Header.Set("Authorization", "Bearer "+c.Token)
 	req.Header.Set("If-None-Match", c.etag)
 	req.Header.Set("X-Aegis-Node", c.Node)
+	// Token lifetimes depend on clocks agreeing; the control plane reports drift.
+	req.Header.Set("X-Aegis-Clock", strconv.FormatInt(time.Now().UnixMilli(), 10))
+	if c.Spool != nil {
+		req.Header.Set("X-Aegis-Spool", strconv.Itoa(c.Spool()))
+	}
 	if cur := c.current.Load(); cur != nil {
 		req.Header.Set("X-Aegis-Seq", strconv.FormatInt(cur.Seq, 10))
 	}

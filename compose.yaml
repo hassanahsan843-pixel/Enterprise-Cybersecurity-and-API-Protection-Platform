@@ -136,6 +136,7 @@ services:
       # High, because every lab client shares one address.
       AEGIS_FLOOD_RPS: "5000"
       AEGIS_PPROF: ${AEGIS_PPROF:-} # 1: Go's profiler on the container's loopback only
+      AEGIS_SPOOL_LIMIT_BYTES: ${AEGIS_SPOOL_LIMIT_BYTES:-} # smaller only in the disk-full drill
     networks: [core, events]
     volumes: [bundle:/data, sockets:/run/aegis]
     # Not Kafka: enforcement must start without it.
@@ -146,6 +147,8 @@ services:
       control-plane: { condition: service_healthy }
       redis: { condition: service_healthy }
     restart: unless-stopped
+    # Draining (3 s), requests in flight (up to 5 s), writing buffered events (up to 5 s).
+    stop_grace_period: 20s
 
   # Carries events from the gateways to the processor. Only those two can reach
   # it, each with its own password and rights.

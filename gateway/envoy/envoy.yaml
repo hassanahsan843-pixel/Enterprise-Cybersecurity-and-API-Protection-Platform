@@ -168,6 +168,16 @@ static_resources:
         envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
           "@type": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
           explicit_http_config: { http2_protocol_options: {} }
+      # A gateway that is starting or stopping says so; it gets no new requests.
+      # New gateways wait for their first answer.
+      health_checks:
+        - timeout: 0.5s
+          interval: 1s
+          no_traffic_interval: 1s
+          unhealthy_threshold: 1
+          healthy_threshold: 1
+          grpc_health_check: {}
+      common_lb_config: { ignore_new_hosts_until_first_hc: true }
       outlier_detection: { consecutive_gateway_failure: 3, interval: 1s, base_ejection_time: 5s, max_ejection_percent: 50 }
       load_assignment:
         cluster_name: gateway

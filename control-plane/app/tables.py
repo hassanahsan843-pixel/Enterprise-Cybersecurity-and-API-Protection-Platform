@@ -92,7 +92,12 @@ overrides = _t(
     _c("reason"), _c("created_by"), _ts("created_at"), _ts("expires_at"), _ts("ended_at"),
 )  # fmt: skip
 gateway_nodes = _t(
-    "gateway_nodes", _c("node_id"), _c("bundle_seq", BigInteger), Column("last_seen", TIMESTAMP(timezone=True))
+    "gateway_nodes",
+    _c("node_id"),
+    _c("bundle_seq", BigInteger),
+    Column("last_seen", TIMESTAMP(timezone=True)),
+    _c("clock_offset_ms", Integer),
+    _c("spool_pct", Integer),
 )  # fmt: skip
 events = _t(
     "security_events", _c("schema_version", Integer), _c("event_id", Uuid), _c("tenant_id", Uuid),
