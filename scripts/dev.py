@@ -348,6 +348,7 @@ def attack() -> None:
     run("docker", "compose", "start", "bank-b-customer", "routes")
     events_outage(simulate)
     search_outage(simulate)
+    disk_full(simulate)
     provider_outage()
     run("docker", "compose", "stop", "postgres")
     simulate("degraded", "postgres")
@@ -372,6 +373,7 @@ def attack() -> None:
     simulate("degraded", "gateway")
     run("docker", "compose", "up", "-d", "--wait")
     simulate("degraded", "recovered")
+    rolling_restart()
 
 
 def events_outage(simulate) -> None:
@@ -386,6 +388,49 @@ def events_outage(simulate) -> None:
             run("docker", "compose", "up", "-d", "--no-deps", "--wait", "gateway")
         run("docker", "compose", "start", stopped)
         simulate("degraded", "events-arrive", run_id)
+
+
+def rolling_restart() -> None:
+    """Replace the gateways one at a time under traffic. Not one request may fail."""
+    gateways = subprocess.run(
+        ["docker", "compose", "ps", "-q", "gateway"], cwd=ROOT, check=True, capture_output=True, text=True
+    ).stdout.split()
+    traffic = ["docker", "compose", "run", "--rm", "--no-deps", "-e", "RATE=300", "-e", "DURATION=60s"]
+    traffic += ["-e", "ONLY=gateway", "load", "/scripts/gateway.js"]
+    print("+", " ".join(traffic), "(in the background)", flush=True)
+    with subprocess.Popen(traffic, cwd=ROOT) as load:
+        time.sleep(10)
+        for gateway in gateways:
+            began = time.monotonic()
+            run("docker", "restart", "--time", "20", gateway)
+            while health(gateway) != "healthy":
+                if time.monotonic() - began > 60:
+                    load.kill()
+                    sys.exit(f"rolling restart: gateway {gateway[:12]} did not become healthy")
+                time.sleep(1)
+            print(f"gateway {gateway[:12]} replaced in {time.monotonic() - began:.0f}s", flush=True)
+            time.sleep(5)  # Envoy sees it serving before the next one goes
+    if load.returncode:
+        sys.exit("rolling restart: requests failed or were answered wrongly while gateways were replaced")
+    print("PASS  both gateways replaced under 300 requests a second without a failed request", flush=True)
+
+
+def health(container: str) -> str:
+    return subprocess.run(
+        ["docker", "inspect", "--format", "{{.State.Health.Status}}", container],
+        cwd=ROOT, check=True, capture_output=True, text=True,
+    ).stdout.strip()  # fmt: skip
+
+
+def disk_full(simulate) -> None:
+    """Fill a small event directory while Kafka is down. Decisions go on; the dashboard warns."""
+    os.environ["AEGIS_SPOOL_LIMIT_BYTES"] = str(256 * 1024)
+    run("docker", "compose", "up", "-d", "--no-deps", "--wait", "gateway")
+    run("docker", "compose", "stop", "kafka")
+    simulate("degraded", "disk-full", token_hex(4))
+    del os.environ["AEGIS_SPOOL_LIMIT_BYTES"]
+    run("docker", "compose", "start", "kafka")
+    run("docker", "compose", "up", "-d", "--no-deps", "--wait", "kafka", "gateway")
 
 
 def search_outage(simulate) -> None:

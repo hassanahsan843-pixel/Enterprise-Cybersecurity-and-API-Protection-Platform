@@ -825,12 +825,14 @@ Delivered in parts:
 | Part | Build items | State |
 |---|---|---|
 | G7a | 6, first half. Load suite with the specification's eight kinds of traffic, each request with a known right answer; a connection cap per backend; failure drills for the identity provider, the database alone and search | Complete |
-| G7b | 6, second half. Rolling gateway deploy with no failed requests (drain and Envoy health checks), clock drift reported, disk full and spool priority, backend failure body with request ID | Planned |
+| G7b | 6, second half. Rolling gateway deploy with no failed requests (drain and Envoy health checks), clock drift reported, disk full and spool priority, backend failure body with request ID | Complete |
 | G7c | 7. Backup and restore drill with WAL archiving; integrity checked through the audit and evidence chains; data loss and recovery time measured | Planned |
 | G7d | 1 to 4. Helm charts on kind from an empty cluster with operators, signed images deployed by digest, SBOM and scan, rollback; OpenSearch security plugin with certificates | Planned |
 | G7e | 5 and 8. Dashboards, service objectives, alerts and runbooks; ASVS 5.0 Level 2 mapping with evidence and gaps; the gate | Planned |
 
 **G7a result** (`dev.py capacity`, one laptop with 12 logical CPUs running k6, the platform and 17 containers of other projects). At about 600 requests per second of all eight kinds together, with 500 new logins at once: no attack allowed, no wrong answer, no failed request. Time in gateway logic p50 at most 2 ms, p95 at most 10 ms, p99 at most 30 ms, against 5, 15 and 30. Detection delay p95 at most 250 ms, against 2 s. At the full offer of 1,000 requests per second with 1,000 new logins, no attack was allowed, but the machine fell behind: about 600 to 775 requests per second completed and some failed with 500, Envoy's answer when a decision is late. The lab bank is one Python process and, with the other projects, competes for the same CPUs. **The 1,000 requests per second target is still not shown on this machine;** the suite is ready for one that can show it.
+
+**G7b result.** Every row of 11.2 now has an automated drill in `dev.py attack`. Both gateways were replaced one after the other under 300 requests per second, about 18,500 requests, with no failed or wrong answer. A stopped backend gets a generic answer with the request ID; after five failures Envoy takes it out and the next answers take a few milliseconds. With Kafka stopped and a 256 KiB event directory, requests were decided as usual (16 ms each, one client in a loop) while the dashboard warned at 99 % full. Clock offsets of gateways and database are on the health page; in the lab they are 2 to 4 ms, which includes the network.
 
 ---
 

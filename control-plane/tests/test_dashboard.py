@@ -9,6 +9,7 @@ from uuid import UUID
 import pytest
 from app import bundle, dashboard, db, security
 from app.api import traffic
+from app.config import settings
 from app.tables import events, sessions
 from fastapi import HTTPException
 from sqlalchemy import delete, insert
@@ -147,5 +148,61 @@ async def test_platform_health_shows_counts_only():
     assert health["database"] == "ok" and isinstance(health["bundle_seq"], int)
     assert set(health["search"]) <= {"status", "documents"}
     assert all(
-        set(g) == {"node_id", "bundle_seq", "last_seen", "current", "silent_s"} for g in health["gateways"]
+        set(g)
+        == {
+            "node_id",
+            "bundle_seq",
+            "last_seen",
+            "current",
+            "silent_s",
+            "clock_offset_ms",
+            "spool_pct",
+            "gone",
+        }
+        for g in health["gateways"]
     )
+
+
+async def test_clock_drift_is_reported():
+    import time
+
+    from app import bundle as bundles
+
+    await bundles.build()
+    headers = {"Authorization": f"Bearer {settings.gateway_token}", "X-Aegis-Node": "drifting-gateway"}
+    async with client() as c:
+        # The gateway's clock is 10 seconds behind.
+        headers["X-Aegis-Clock"] = str(int(time.time() * 1000) - 10_000)
+        assert (await c.get("/internal/v1/bundle", headers=headers)).status_code == 200
+    async with as_role("super_admin") as c:
+        health = (await c.get("/api/v1/platform/health")).json()
+    node = next(g for g in health["gateways"] if g["node_id"] == "drifting-gateway")
+    assert 9_900 <= node["clock_offset_ms"] <= 12_000
+    assert health["clock_ok"] is False and abs(health["database_clock_offset_ms"]) < 1000
+    async with client() as c:
+        headers["X-Aegis-Clock"] = str(int(time.time() * 1000))
+        await c.get("/internal/v1/bundle", headers=headers)
+        headers["X-Aegis-Clock"] = "-5"  # nonsense is refused, not stored
+        assert (await c.get("/internal/v1/bundle", headers=headers)).status_code == 422
+    async with as_role("super_admin") as c:
+        health = (await c.get("/api/v1/platform/health")).json()
+    node = next(g for g in health["gateways"] if g["node_id"] == "drifting-gateway")
+    assert abs(node["clock_offset_ms"]) < 1000
+
+
+async def test_a_filling_event_directory_is_reported():
+    from app import bundle as bundles
+
+    await bundles.build()
+    headers = {"Authorization": f"Bearer {settings.gateway_token}", "X-Aegis-Node": "filling-gateway"}
+    async with client() as c:
+        for pct, ok in (("12", True), ("85", False), ("101", None)):
+            reply = await c.get("/internal/v1/bundle", headers=headers | {"X-Aegis-Spool": pct})
+            if ok is None:
+                assert reply.status_code == 422  # not a percentage
+                continue
+            async with as_role("super_admin") as admin:
+                health = (await admin.get("/api/v1/platform/health")).json()
+            node = next(g for g in health["gateways"] if g["node_id"] == "filling-gateway")
+            assert node["spool_pct"] == int(pct) and health["disk_ok"] is ok
+        await c.get("/internal/v1/bundle", headers=headers | {"X-Aegis-Spool": "0"})

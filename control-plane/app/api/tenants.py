@@ -76,6 +76,13 @@ async def list_gateways(op: Annotated[Operator, Depends(require("gateways:read")
 
 
 STALE_S = 30  # gateways ask every few seconds; a minute of silence means trouble
+# Tokens are checked with 30 s of leeway. Drift is reported well before it matters.
+CLOCK_LIMIT_MS = 2000
+# Silent this long: replaced or stopped. Listed, but no longer part of the summary;
+# a gateway that dies is shown as silent (bad) for this long first.
+GONE_S = 300
+# Past this, important events may soon be lost while the broker is away.
+SPOOL_WARN_PCT = 80
 
 
 @router.get("/platform/health")
@@ -84,13 +91,18 @@ async def health(op: Annotated[Operator, Depends(require("gateways:read"))]):
     async with platform_tx() as c:
         newest = (await c.execute(text("SELECT max(seq) FROM policy_bundles"))).scalar()
         nodes = (await c.execute(select(gateway_nodes).order_by(gateway_nodes.c.node_id))).mappings().all()
+        database_at = (await c.execute(text("SELECT clock_timestamp()"))).scalar_one()
     now = datetime.now(UTC)
+    database_offset = round((now - database_at).total_seconds() * 1000)
     gateways = [
         dict(n)
         | {"current": n["bundle_seq"] == newest, "silent_s": int((now - n["last_seen"]).total_seconds())}
         for n in nodes
         if now - n["last_seen"] < timedelta(hours=1)  # replaced containers drop out
     ]
+    for g in gateways:
+        g["gone"] = g["silent_s"] > GONE_S
+    active = [g for g in gateways if not g["gone"]]
     found = {"status": "not configured"}
     if settings.opensearch_url:
         try:
@@ -100,11 +112,17 @@ async def health(op: Annotated[Operator, Depends(require("gateways:read"))]):
             found = {"status": cluster["status"], "documents": counted.json().get("count", 0)}
         except (httpx.HTTPError, ValueError, KeyError):
             found = {"status": "unavailable"}
-    healthy = bool(gateways) and all(g["current"] and g["silent_s"] < STALE_S for g in gateways)
+    healthy = bool(active) and all(g["current"] and g["silent_s"] < STALE_S for g in active)
+    offsets = [database_offset] + [g["clock_offset_ms"] for g in active if g["clock_offset_ms"] is not None]
     return {
         "bundle_seq": newest,
         "gateways": gateways,
         "gateways_ok": healthy,
         "search": found,
         "database": "ok",
+        "database_clock_offset_ms": database_offset,
+        "clock_ok": all(abs(o) <= CLOCK_LIMIT_MS for o in offsets),
+        "clock_limit_ms": CLOCK_LIMIT_MS,
+        "disk_ok": all((g["spool_pct"] or 0) < SPOOL_WARN_PCT for g in active),
+        "spool_warn_pct": SPOOL_WARN_PCT,
     }

@@ -179,6 +179,19 @@ func (s *Server) publish(ctx context.Context, upstreams []policy.Upstream) error
 	return nil
 }
 
+// A backend that keeps failing (5xx from Envoy's point of view: refused
+// connections, resets, timeouts, 502 to 504) is taken out for a while, so
+// callers get a quick 503 instead of each waiting for the timeout. One host
+// per backend in the lab, so all of it may be taken out.
+var ejection = &clusterv3.OutlierDetection{
+	ConsecutiveGatewayFailure:          wrapperspb.UInt32(5),
+	EnforcingConsecutiveGatewayFailure: wrapperspb.UInt32(100),
+	Consecutive_5Xx:                    wrapperspb.UInt32(1000), // the backend's own 500s are its answer
+	Interval:                           durationpb.New(time.Second),
+	BaseEjectionTime:                   durationpb.New(10 * time.Second),
+	MaxEjectionPercent:                 wrapperspb.UInt32(100),
+}
+
 // A backend gets at most this many connections at once; further requests wait
 // in a bounded queue, then fail fast with 503. Without a cap Envoy opens one
 // connection per waiting request, and a backend that slows down is handed ever
@@ -216,6 +229,7 @@ func cluster(u policy.Upstream, addresses []netip.Addr) (*clusterv3.Cluster, err
 		ConnectTimeout:                durationpb.New(time.Second),
 		TypedExtensionProtocolOptions: map[string]*anypb.Any{protocols: options},
 		CircuitBreakers:               breakers,
+		OutlierDetection:              ejection,
 		LoadAssignment: &endpointv3.ClusterLoadAssignment{
 			ClusterName: u.Name, Endpoints: []*endpointv3.LocalityLbEndpoints{{LbEndpoints: endpoints}},
 		},

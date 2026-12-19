@@ -9,11 +9,19 @@ type Member = { id: string; tenant_id: string | null; email: string; role: strin
 type Upstream = { name: string; tenant_id: string; host: string; port: number; created_by: string };
 type Health = {
   bundle_seq: number | null;
-  gateways: { node_id: string; bundle_seq: number; last_seen: string; current: boolean; silent_s: number }[];
+  gateways: { node_id: string; bundle_seq: number; last_seen: string; current: boolean; silent_s: number; clock_offset_ms: number | null; spool_pct: number | null; gone: boolean }[];
   gateways_ok: boolean;
   search: { status: string; documents?: number };
   database: string;
+  database_clock_offset_ms: number;
+  clock_ok: boolean;
+  clock_limit_ms: number;
+  disk_ok: boolean;
+  spool_warn_pct: number;
 };
+
+const drift = (ms: number | null, limit: number) =>
+  ms === null ? "–" : <span className={Math.abs(ms) > limit ? "bad" : ""}>{ms > 0 ? `${ms} ms behind` : ms < 0 ? `${-ms} ms ahead` : "0 ms"}</span>;
 type PlatformEvent = { event_id: string; occurred_at: string; event_type: string; action: string; reason_code: string; source_ip: string | null; http_method: string; path: string; status_code: number; [k: string]: unknown };
 
 function NewTenant({ done }: { done: () => void }) {
@@ -119,17 +127,22 @@ export function Health() {
       {h && (
         <>
           <section className="grid" aria-label="Summary">
-            <Tile label="Gateways enforcing the newest bundle" value={`${h.gateways.filter((g) => g.current).length} of ${h.gateways.length}`} tone={h.gateways_ok ? "ok" : "bad"} />
+            <Tile label="Gateways enforcing the newest bundle" value={`${h.gateways.filter((g) => !g.gone && g.current).length} of ${h.gateways.filter((g) => !g.gone).length}`} tone={h.gateways_ok ? "ok" : "bad"} />
             <Tile label="Newest bundle" value={String(h.bundle_seq ?? "–")} />
             <Tile label={`Search: ${h.search.status}`} value={count(h.search.documents)} tone={h.search.status === "green" || h.search.status === "yellow" ? "ok" : "bad"} />
             <Tile label="Database" value={h.database} tone="ok" />
+            <Tile label="Event directories below the warning level" value={h.disk_ok ? "yes" : "no"} tone={h.disk_ok ? "ok" : "bad"} />
+            <Tile label={`Clocks agree within ${h.clock_limit_ms / 1000} s`} value={h.clock_ok ? "yes" : "no"} tone={h.clock_ok ? "ok" : "bad"} />
           </section>
           <Table label="Gateways" rowKey={(g) => g.node_id} rows={h.gateways} empty="No gateway has asked for a bundle in the last hour."
             columns={[
               { label: "Gateway", value: (g) => g.node_id, mono: true },
               { label: "Bundle", value: (g) => <span className={g.current ? "ok" : "bad"}>{g.bundle_seq}{g.current ? " (newest)" : " (behind)"}</span> },
-              { label: "Last asked", value: (g) => <span className={g.silent_s > 30 ? "bad" : ""}>{g.silent_s}s ago</span> },
+              { label: "Last asked", value: (g) => g.gone ? <span className="muted">{g.silent_s}s ago (gone)</span> : <span className={g.silent_s > 30 ? "bad" : ""}>{g.silent_s}s ago</span> },
+              { label: "Clock", value: (g) => drift(g.clock_offset_ms, h.clock_limit_ms) },
+              { label: "Event directory", value: (g) => g.spool_pct === null ? "–" : <span className={g.spool_pct >= h.spool_warn_pct ? "bad" : ""}>{g.spool_pct}% full</span> },
             ]} />
+          <p className="muted">Database clock: {drift(h.database_clock_offset_ms, h.clock_limit_ms)} compared with the control plane.</p>
           <p className="muted">Search holds events for 30 days; a single node shows "yellow" because it has no replicas.</p>
         </>
       )}

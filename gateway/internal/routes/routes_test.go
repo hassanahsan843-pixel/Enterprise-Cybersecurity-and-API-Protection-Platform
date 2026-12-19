@@ -79,3 +79,22 @@ func TestOnlyCheckedAddressesReachEnvoy(t *testing.T) {
 		t.Error("an incomplete check was accepted")
 	}
 }
+
+// A slow or failing backend must not hold every caller until the timeout.
+func TestBackendsAreCappedAndEjected(t *testing.T) {
+	c, err := cluster(policy.Upstream{Name: "bank", Host: "bank.test", Port: 8000}, []netip.Addr{netip.MustParseAddr("10.9.0.10")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	limits := c.GetCircuitBreakers().GetThresholds()
+	if len(limits) != 1 || limits[0].GetMaxConnections().GetValue() == 0 || limits[0].GetMaxPendingRequests().GetValue() == 0 {
+		t.Errorf("no connection cap: %v", limits)
+	}
+	out := c.GetOutlierDetection()
+	if out.GetConsecutiveGatewayFailure().GetValue() == 0 || out.GetEnforcingConsecutiveGatewayFailure().GetValue() != 100 {
+		t.Errorf("failing backends are not taken out: %v", out)
+	}
+	if out.GetMaxEjectionPercent().GetValue() != 100 {
+		t.Errorf("a backend's only host could not be taken out: %v", out)
+	}
+}

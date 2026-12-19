@@ -297,6 +297,15 @@ The suite is not part of `check`: its numbers depend on the machine. Running it 
 | Database alone | Requests decided from the gateway's copy, critical routes included; the console answers 503 with `Retry-After`; `/readyz` reports not ready |
 | Search | Decisions and alerts go on; search answers 503; once search is back, every event of the outage is found, exactly once |
 
+## Outage drills added in G7b
+
+| Drill | Must hold |
+|---|---|
+| Rolling gateway restart | Each gateway restarted in turn while 300 requests a second arrive: not one wrong or failed answer. A stopping gateway reports "not serving" to Envoy's health check, keeps answering for 3 s, then finishes what is in flight |
+| Backend down | Generic `problem+json` with the request ID, nothing about Envoy or connections; after five failures the backend is taken out for 10 s and answers come in milliseconds |
+| Event directory full | Kafka stopped and the directory limited to 256 KiB: requests decided as usual, the health page warns once it is 80 % full. Only events are lost, never a decision, and they are counted by kind |
+| Clock drift | Each gateway sends its clock with every policy request; the health page shows the offset and warns beyond 2 s. Containers share the host clock, so the live check confirms agreement and a unit test the warning |
+
 ## Faults these tests found
 
 | Found by | Fault | Fix |
@@ -321,3 +330,7 @@ The suite is not part of `check`: its numbers depend on the machine. Running it 
 | Load suite | The lab bank, one plain Python process, was what the gateway test measured | uvloop and httptools: bank alone p95 5 ms at 1,000 requests per second |
 | Outage drill | With the database stopped, console requests failed with 500 | 503 with `Retry-After` |
 | Outage drill | Alerts from a drill were withheld after a load run used up the rule's hourly budget | Expected; recorded as an accepted limit in the threat model |
+| Rolling restart | Replacing a gateway failed 179 of 18,000 requests: Envoy kept sending new requests to it while it stopped | gRPC health checks in Envoy, and a 3 s drain before stopping |
+| Unit test | A batch of events too large for the space left on disk was lost entirely | Written in parts of ten; only what does not fit is lost |
+| Unit test | Clock drift was measured after building the bundle, so a slow build looked like drift | Measured when the request arrives |
+| Outage drill | After gateways were replaced, the health page stayed red for an hour because of their old names | Silent for 5 minutes means gone: listed, not counted |

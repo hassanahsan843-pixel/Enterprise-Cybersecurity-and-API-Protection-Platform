@@ -109,12 +109,17 @@ async def bundle(
     if_none_match: Annotated[str, Header()] = "",
     x_aegis_node: Annotated[str, Header(max_length=64)] = "",
     x_aegis_seq: Annotated[int, Header(ge=0, lt=2**62)] = 0,
+    x_aegis_clock: Annotated[int | None, Header(ge=0, lt=2**62)] = None,
+    x_aegis_spool: Annotated[int | None, Header(ge=0, le=100)] = None,
 ) -> Response:
     if not hmac.compare_digest(authorization.encode(), f"Bearer {settings.gateway_token}".encode()):
         raise HTTPException(401)
+    # Before building, which can take a while: that time is not drift.
+    arrived_ms = int(time.time() * 1000)
     content = await build()
     if x_aegis_node:
-        await report(x_aegis_node, x_aegis_seq)
+        offset = None if x_aegis_clock is None else arrived_ms - x_aegis_clock
+        await report(x_aegis_node, x_aegis_seq, offset, x_aegis_spool)
     # Signed on every reply, also "not modified". Without it, someone in the
     # middle could keep gateways on an old policy forever.
     fresh = f"{content['seq']}.{int(time.time())}"
@@ -127,9 +132,14 @@ async def bundle(
     return Response(json.dumps(body), media_type="application/json", headers=headers)
 
 
-async def report(node: str, seq: int) -> None:
-    row = insert(gateway_nodes).values(node_id=node, bundle_seq=seq, last_seen=func.now())
-    changes = {"bundle_seq": row.excluded.bundle_seq, "last_seen": row.excluded.last_seen}
+async def report(
+    node: str, seq: int, clock_offset_ms: int | None = None, spool_pct: int | None = None
+) -> None:
+    # Clamped: a broken clock must not overflow the column.
+    offset = None if clock_offset_ms is None else max(-(2**31) + 1, min(2**31 - 1, clock_offset_ms))
+    values = {"node_id": node, "bundle_seq": seq, "clock_offset_ms": offset, "spool_pct": spool_pct}
+    row = insert(gateway_nodes).values(**values, last_seen=func.now())
+    changes = {k: row.excluded[k] for k in ("bundle_seq", "last_seen", "clock_offset_ms", "spool_pct")}
     async with platform_tx() as c:
         await c.execute(row.on_conflict_do_update(index_elements=["node_id"], set_=changes))
 
