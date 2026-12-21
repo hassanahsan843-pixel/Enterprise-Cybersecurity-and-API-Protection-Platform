@@ -93,7 +93,9 @@ input.
   [backup and recovery](backup-recovery.md).
 - ZAP, the attacker and the partner on the lab's "internet" stay with Compose; the
   attack cases that need them do not apply in the cluster.
-- OpenSearch still runs without its security plugin, as with Compose (G7e).
+- OpenSearch still runs without its security plugin, as with Compose (G7f).
+- Monitoring (Prometheus, Alertmanager, Grafana) runs with Compose only; see
+  [operations](operations.md#limits).
 - The autoscaler counts CPU against small requests (50m for most containers), so on
   this laptop it scales the gateways up readily. Requests and the target need tuning
   on real hardware.

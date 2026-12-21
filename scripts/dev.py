@@ -7,6 +7,7 @@ containers, so nothing unsigned has to run on the host (see ADR 0005).
 """
 
 import hmac
+import http.client
 import json
 import os
 import re
@@ -79,11 +80,48 @@ def lint() -> None:
         container(
             GO, "sh", "-c", f'cd "{where}" && test -z "$(gofmt -l . | tee /dev/stderr)" && go vet ./...'
         )
+    # Monitoring: generated rules and dashboards current, every query parses, alerts tested.
+    run("uv", "run", "-q", "--no-project", "--with", "pyyaml", "observability/rules.py", "--check")
+    run("uv", "run", "-q", "--no-project", "observability/dashboards.py", "--check")
+    prometheus, alertmanager = (compose_image(n) for n in ("prometheus", "alertmanager"))
+    queries = subprocess.run(["uv", "run", "-q", "--no-project", "observability/dashboards.py", "--queries"],
+                             cwd=ROOT, check=True, capture_output=True, text=True).stdout  # fmt: skip
+    with tempfile.TemporaryDirectory() as tmp:
+        (Path(tmp) / "queries.json").write_text(queries, encoding="utf-8")
+        run("docker", "run", "--rm", "-v", f"{tmp}:/q:ro", "--entrypoint", "promtool", prometheus,
+            "check", "rules", "/q/queries.json")  # fmt: skip
+    obs = ["docker", "run", "--rm", "-v", f"{ROOT / 'observability'}:/o:ro"]
+    run(*obs, "-w", "/o/prometheus", "--entrypoint", "promtool", prometheus, "check", "config", "prometheus.yml",
+        "--syntax-only")  # fmt: skip
+    run(
+        *obs,
+        "-w",
+        "/o/prometheus/tests",
+        "--entrypoint",
+        "promtool",
+        prometheus,
+        "test",
+        "rules",
+        "alerts_test.yml",
+    )
+    run(*obs, "--entrypoint", "amtool", alertmanager, "check-config", "/o/alertmanager/alertmanager.yml")
     # The chart's service values and Envoy copy are written from compose.yaml: never stale.
     run("uv", "run", "-q", "--no-project", "--with", "pyyaml", "deploy/kube_values.py", "--check")
     run("docker", "build", "-q", "-t", "aegis-tools:local", "deploy/tools")
     container("aegis-tools:local", "helm", "lint", "--strict", "deploy/helm/aegis",
               "-f", "deploy/helm/aegis/values-services.yaml", *placeholder_images())  # fmt: skip
+
+
+def compose_image(service: str) -> str:
+    """The pinned image of a third-party service, as compose.yaml names it."""
+    text = (ROOT / "compose.yaml").read_text(encoding="utf-8")
+    return re.search(rf"^  {service}:\n(?:    .*\n)*?    image: (\S+)", text, re.MULTILINE)[1]
+
+
+def rules() -> None:
+    """Write Prometheus's rules and Grafana's dashboards from observability/*.py."""
+    run("uv", "run", "-q", "--no-project", "--with", "pyyaml", "observability/rules.py")
+    run("uv", "run", "-q", "--no-project", "observability/dashboards.py")
 
 
 def secrets() -> None:
@@ -347,7 +385,8 @@ def attack() -> None:
         text=True,
     ).stdout
     published = set(re.findall(r"(\S+):(\d+)->", exposed))
-    if published != {("127.0.0.1", port) for port in ("18000", "18080", "18081")}:
+    # Console, gateway, identity provider, and monitoring (Prometheus, Alertmanager, Grafana): localhost only.
+    if published != {("127.0.0.1", port) for port in ("18000", "18080", "18081", "18090", "18093", "18300")}:
         sys.exit(f"attack: unexpected published ports {published}")
     print("PASS  only the edge, the control plane and the login are published, on 127.0.0.1", flush=True)
     # The whole attack suite with machine learning stopped: enforcement must not need it.
@@ -630,6 +669,41 @@ def dotenv() -> dict[str, str]:
     return dict(re.findall(r"^(\w+)=(.+)$", (ROOT / ".env").read_text(encoding="utf-8"), re.MULTILINE))
 
 
+def firing() -> set[tuple[str, str]]:
+    # Alertmanager's port on this machine, and nothing else.
+    connection = http.client.HTTPConnection("127.0.0.1", 18093, timeout=5)
+    try:
+        connection.request("GET", "/api/v2/alerts?active=true&silenced=false&inhibited=false")
+        alerts = json.load(connection.getresponse())
+    finally:
+        connection.close()
+    return {(a["labels"]["alertname"], a["labels"].get("instance", "")) for a in alerts}
+
+
+def until(what: str, check, limit: float) -> float:
+    started = time.monotonic()
+    while not check():
+        if time.monotonic() - started > limit:
+            sys.exit(f"alert drill: {what} did not happen within {limit:.0f} s")
+        time.sleep(5)
+    return time.monotonic() - started
+
+
+def alert_drill() -> None:
+    """A real fault raises its alert in Alertmanager, and the alert clears when the fault does."""
+    until("the watchdog arriving", lambda: ("AegisWatchdog", "") in firing(), 120)
+    print("alert drill: watchdog arrives, so rules run and alerts are delivered")
+    key = ("AegisGatewayDown", "aegis-gateway-2:9002")
+    run("docker", "stop", "--timeout", "20", "aegis-gateway-2")
+    try:
+        took = until("AegisGatewayDown", lambda: key in firing(), 300)
+        print(f"alert drill: AegisGatewayDown reached Alertmanager {took:.0f} s after the gateway stopped")
+    finally:
+        run("docker", "start", "aegis-gateway-2")
+    took = until("the alert clearing", lambda: key not in firing(), 300)
+    print(f"alert drill: cleared {took:.0f} s after the gateway came back")
+
+
 def kube_up() -> None:
     """An empty staging cluster: three nodes, a local registry, the database operator and metrics."""
     run("docker", "build", "-q", "-t", "aegis-tools:local", "deploy/tools")
@@ -788,6 +862,11 @@ def release(*extra: str, check: bool = True) -> int:
     if check and code:
         sys.exit(code)
     return code
+
+
+def kube_values() -> None:
+    """Write the chart's service values and Envoy copy from compose.yaml."""
+    run("uv", "run", "-q", "--no-project", "--with", "pyyaml", "deploy/kube_values.py")
 
 
 def kube_release() -> None:
@@ -999,11 +1078,13 @@ def browser() -> None:
 
 
 def e2e() -> None:
-    """A fresh platform: attacked, with dependencies stopped, its database lost and restored, under load, then in a browser."""
+    """A fresh platform: attacked, with dependencies stopped, its database lost and restored, an alert
+    raised and cleared, under load, then in a browser."""
     down()
     up()
     attack()
     restore_drill()
+    alert_drill()
     load()
     browser()
 
@@ -1034,9 +1115,12 @@ STEPS = (
     dlq_replay,
     load,
     capacity,
+    alert_drill,
+    rules,
     kube_up,
     kube_deploy,
     kube_release,
+    kube_values,
     kube_smoke,
     kube_status,
     kube_rollback,

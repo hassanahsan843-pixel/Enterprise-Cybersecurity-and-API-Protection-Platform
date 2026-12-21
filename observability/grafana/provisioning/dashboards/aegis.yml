@@ -1,0 +1,3 @@
+apiVersion: 1
+providers:
+  - { name: aegis, folder: Aegis, type: file, disableDeletion: true, allowUiUpdates: false, options: { path: /etc/grafana/dashboards } }

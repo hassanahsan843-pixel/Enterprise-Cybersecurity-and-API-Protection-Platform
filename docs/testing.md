@@ -317,6 +317,16 @@ The suite is not part of `check`: its numbers depend on the machine. Running it 
 
 The [backup and recovery](backup-recovery.md) page has the last result and the manual steps.
 
+## Alerts
+
+- `dev.py lint` runs promtool's tests (`observability/prometheus/tests`): each alert
+  fires when it should and stays quiet when it should not, with its exact labels and
+  text. It also requires a runbook section for every alert and parses every
+  dashboard query.
+- `dev.py alert-drill`, in every `e2e`: the watchdog alert arrives; one gateway is
+  stopped and `AegisGatewayDown` must reach Alertmanager within 5 minutes, then
+  clear within 5 minutes of the gateway's return. Last run: 150 s and 30 s.
+
 ## Kubernetes staging
 
 On a kind cluster ([deployment](deployment.md)), not part of `check` or `e2e`: it needs
@@ -367,6 +377,8 @@ the chart lints.
 | Outage drill | After gateways were replaced, the health page stayed red for an hour because of their old names | Silent for 5 minutes means gone: listed, not counted |
 | Restore drill | The first version stopped Postgres cleanly, which archives the last WAL, and showed 0.1 s of loss | Killed with SIGKILL, as a crash: 23 s |
 | Restore drill | Measured with events, data loss came out negative: Kafka kept the outage's events and they were stored after the restore | A heartbeat table measures it |
+| First Prometheus run | Worker processes export the gateway's policy-contact metric as 0, so "no contact with the control plane" would have paged for every worker | Rules and the dashboard look at gateways only; a promtool test keeps it so |
+| Alert drill design | Gateways found through DNS vanish when stopped, so "one gateway down" could never fire | Scraped by name, one target per replica |
 | Kubernetes deploy | Kafka never became ready: its health check, copied from Compose, connected through its own Service, which only routes to pods that are already ready | Probes ask the pod itself |
 | Kubernetes deploy | The database operator refused an image given only by digest: it reads the Postgres version from the tag | Tag and digest; the digest decides what runs |
 | Kubernetes deploy | The scanner could not start: it binds its ZAP forwarder to an address of Compose's ZAP network | Loopback in the cluster, where there is no ZAP: unreachable from the lab, as intended |

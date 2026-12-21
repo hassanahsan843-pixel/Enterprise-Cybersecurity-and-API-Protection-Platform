@@ -1,0 +1,171 @@
+# Written by observability/rules.py. Edit that, not this.
+groups:
+- name: aegis
+  rules:
+  - alert: AegisUninspectedRequests
+    expr: increase(aegis_envoy_requests_total{handled_by="uninspected"}[5m]) > 0
+    labels:
+      severity: critical
+    annotations:
+      summary: Envoy answered requests that no gateway decided
+      runbook_url: >-
+        https://github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/blob/main/docs/runbooks.md#uninspected-requests
+      description: '{{ $value }} in 5 minutes on {{ $labels.instance }}. Decision coverage is no longer 100 %.'
+  - alert: AegisGatewaysDown
+    expr: sum(up{job="gateway"}) == 0 or absent(up{job="gateway"})
+    for: 1m
+    labels:
+      severity: critical
+    annotations:
+      summary: 'No gateway answers: every request is refused'
+      runbook_url: >-
+        https://github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/blob/main/docs/runbooks.md#gateways-down
+  - alert: AegisGatewayDown
+    expr: up{job="gateway"} == 0
+    for: 2m
+    labels:
+      severity: warning
+    annotations:
+      summary: Gateway {{ $labels.instance }} does not answer; the others carry its traffic
+      runbook_url: >-
+        https://github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/blob/main/docs/runbooks.md#gateway-down
+  - alert: AegisWorkerDown
+    expr: up{job=~"pipeline|ml"} == 0
+    for: 2m
+    labels:
+      severity: warning
+    annotations:
+      summary: '{{ $labels.worker }}{{ $labels.job }} does not answer'
+      runbook_url: >-
+        https://github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/blob/main/docs/runbooks.md#worker-down
+  - alert: AegisImportantEventsLost
+    expr: sum by (cause) (increase(aegis_events_lost_total{kind="important"}[10m])) > 0
+    labels:
+      severity: critical
+    annotations:
+      summary: Important security events were lost ({{ $labels.cause }})
+      runbook_url: >-
+        https://github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/blob/main/docs/runbooks.md#events-lost
+  - alert: AegisEventsLost
+    expr: sum by (cause) (increase(aegis_events_lost_total{kind="ordinary"}[10m])) > 0
+    labels:
+      severity: warning
+    annotations:
+      summary: Ordinary events were dropped ({{ $labels.cause }})
+      runbook_url: >-
+        https://github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/blob/main/docs/runbooks.md#events-lost
+  - alert: AegisDeadLetters
+    expr: increase(aegis_events_dead_total[15m]) > 0
+    labels:
+      severity: warning
+    annotations:
+      summary: Events went to the dead letter topic
+      runbook_url: >-
+        https://github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/blob/main/docs/runbooks.md#dead-letters
+  - alert: AegisConsumerLag
+    expr: max(aegis_events_lag) > 5000
+    for: 5m
+    labels:
+      severity: warning
+    annotations:
+      summary: '{{ $value }} events wait to be processed'
+      runbook_url: >-
+        https://github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/blob/main/docs/runbooks.md#consumer-lag
+  - alert: AegisSpoolFilling
+    expr: max(aegis_events_spool_ratio) > 0.8
+    for: 1m
+    labels:
+      severity: warning
+    annotations:
+      summary: The gateways' event directory is {{ $value | humanizePercentage }} full
+      runbook_url: >-
+        https://github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/blob/main/docs/runbooks.md#spool-filling
+  - alert: AegisSpoolFull
+    expr: max(aegis_events_spool_ratio) > 0.95
+    for: 1m
+    labels:
+      severity: critical
+    annotations:
+      summary: 'The gateways'' event directory is nearly full: events will be lost'
+      runbook_url: >-
+        https://github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/blob/main/docs/runbooks.md#spool-filling
+  - alert: AegisPoliciesUnconfirmed
+    expr: time() - aegis_bundle_last_check_timestamp_seconds{job="gateway"} > 300
+    for: 1m
+    labels:
+      severity: warning
+    annotations:
+      summary: >-
+        Gateway {{ $labels.instance }} has not reached the control plane for {{ $value | humanizeDuration }}
+      runbook_url: >-
+        https://github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/blob/main/docs/runbooks.md#policies-unconfirmed
+  - alert: AegisPoliciesNearMaxAge
+    expr: time() - aegis_bundle_last_check_timestamp_seconds{job="gateway"} > 2700
+    for: 1m
+    labels:
+      severity: critical
+    annotations:
+      summary: 'Gateway {{ $labels.instance }} is near its policy age limit: critical routes will deny'
+      runbook_url: >-
+        https://github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/blob/main/docs/runbooks.md#policies-unconfirmed
+  - alert: AegisBundleFailures
+    expr: increase(aegis_bundle_failures_total{job="gateway"}[10m]) > 0
+    for: 10m
+    labels:
+      severity: warning
+    annotations:
+      summary: Gateway {{ $labels.instance }} failed to fetch or compile policies
+      runbook_url: >-
+        https://github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/blob/main/docs/runbooks.md#bundle-failures
+  - alert: AegisClockDrift
+    expr: abs(aegis_clock_seconds - timestamp(aegis_clock_seconds)) > 2
+    for: 5m
+    labels:
+      severity: warning
+    annotations:
+      summary: '{{ $labels.instance }}''s clock is {{ $value | humanizeDuration }} away from Prometheus''s'
+      runbook_url: >-
+        https://github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/blob/main/docs/runbooks.md#clock-drift
+  - alert: AegisAlertsWithheld
+    expr: sum by (rule) (increase(aegis_alerts_withheld_total[1h])) > 0
+    labels:
+      severity: warning
+    annotations:
+      summary: Rule {{ $labels.rule }} reached its hourly alert limit; further alerts are withheld
+      runbook_url: >-
+        https://github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/blob/main/docs/runbooks.md#alerts-withheld
+  - alert: AegisSearchRefused
+    expr: increase(aegis_search_refused_total[15m]) > 0
+    labels:
+      severity: warning
+    annotations:
+      summary: Search refused events; they are in the database but not searchable
+      runbook_url: >-
+        https://github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/blob/main/docs/runbooks.md#search-refused
+  - alert: AegisScoringNotReady
+    expr: aegis_ml_ready == 0
+    for: 15m
+    labels:
+      severity: info
+    annotations:
+      summary: The scoring worker is not running; rules continue without model signals
+      runbook_url: >-
+        https://github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/blob/main/docs/runbooks.md#scoring-not-ready
+  - alert: AegisModelDrift
+    expr: max by (model, feature) (aegis_ml_drift_psi) > 0.25
+    for: 30m
+    labels:
+      severity: info
+    annotations:
+      summary: >-
+        Input {{ $labels.feature }} of model {{ $labels.model }} drifted from training (PSI {{ $value }})
+      runbook_url: >-
+        https://github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/blob/main/docs/runbooks.md#model-drift
+  - alert: AegisWatchdog
+    expr: vector(1)
+    labels:
+      severity: none
+    annotations:
+      summary: 'Always firing: proves that rules are evaluated and alerts delivered'
+      runbook_url: >-
+        https://github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/blob/main/docs/runbooks.md#watchdog
