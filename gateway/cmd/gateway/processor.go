@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -68,9 +70,14 @@ func runIndexer() error {
 	if url == "" {
 		return errors.New("AEGIS_OPENSEARCH_URL is required")
 	}
+	ca, err := base64.StdEncoding.DecodeString(os.Getenv("AEGIS_OPENSEARCH_CA"))
+	if err != nil {
+		return fmt.Errorf("AEGIS_OPENSEARCH_CA: %w", err)
+	}
 	return serve(ctx, "indexer", &search.Indexer{
 		Connect: func(opts ...kgo.Opt) (*kgo.Client, error) { return pipeline.Connect("indexer", opts...) },
-		URL:     url, Prefix: "events",
+		URL:     url, Prefix: "events", CA: ca,
+		User: os.Getenv("AEGIS_OPENSEARCH_USER"), Password: os.Getenv("AEGIS_OPENSEARCH_PASSWORD"),
 	})
 }
 

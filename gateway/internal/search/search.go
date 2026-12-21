@@ -7,6 +7,8 @@ package search
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +16,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -37,21 +40,39 @@ var (
 // Indexer reads the event stream with its own consumer group.
 type Indexer struct {
 	Connect func(...kgo.Opt) (*kgo.Client, error)
-	URL     string // OpenSearch, e.g. http://opensearch:9200
-	Prefix  string // index names start with this, e.g. "events"
-	Group   string // consumer group; "index" when empty
-	Topic   string // pipeline.Standard.Raw when empty
-	HTTP    *http.Client
-	ready   atomic.Bool
+	URL     string // OpenSearch, e.g. https://opensearch:9200
+	// The only certificate authority trusted for URL (PEM), and this client's login.
+	CA             []byte
+	User, Password string
+	Prefix         string // index names start with this, e.g. "events"
+	Group          string // consumer group; "index" when empty
+	Topic          string // pipeline.Standard.Raw when empty
+	HTTP           *http.Client
+	once           sync.Once
+	ready          atomic.Bool
 }
 
 func (x *Indexer) Ready() bool { return x.ready.Load() }
 
 func (x *Indexer) client() *http.Client {
-	if x.HTTP != nil {
-		return x.HTTP
+	x.once.Do(func() {
+		if x.HTTP == nil {
+			x.HTTP = Client(x.CA)
+		}
+	})
+	return x.HTTP
+}
+
+// Client trusts only ca when it is given, and the system's authorities otherwise.
+func Client(ca []byte) *http.Client {
+	config := &tls.Config{MinVersion: tls.VersionTLS12}
+	if len(ca) > 0 {
+		config.RootCAs = x509.NewCertPool()
+		config.RootCAs.AppendCertsFromPEM(ca)
 	}
-	return &http.Client{Timeout: 10 * time.Second}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.TLSClientConfig = config
+	return &http.Client{Timeout: 10 * time.Second, Transport: transport}
 }
 
 // IndexName is the daily index an event belongs in, by when it happened.
@@ -112,6 +133,9 @@ func (x *Indexer) send(ctx context.Context, method, path, kind string, body []by
 		return nil, err
 	}
 	req.Header.Set("Content-Type", kind)
+	if x.User != "" {
+		req.SetBasicAuth(x.User, x.Password)
+	}
 	resp, err := x.client().Do(req)
 	if err != nil {
 		return nil, err

@@ -2,6 +2,8 @@
 and carries the tenant filter as its first clause; a query without it is not
 sent. Users never write query language (ADR 0020)."""
 
+import base64
+import ssl
 from uuid import UUID
 
 import httpx
@@ -43,13 +45,23 @@ def check(tenant: UUID, body: dict) -> None:
         raise Unscoped("global aggregation")
 
 
+def client(timeout: float) -> httpx.AsyncClient:
+    """OpenSearch as the control plane's own user, trusting only the lab authority when one is set."""
+    verify: ssl.SSLContext | bool = True
+    if settings.opensearch_ca:
+        verify = ssl.create_default_context(cadata=base64.b64decode(settings.opensearch_ca).decode())
+        verify.minimum_version = ssl.TLSVersion.TLSv1_2
+    auth = (settings.opensearch_user, settings.opensearch_password) if settings.opensearch_user else None
+    return httpx.AsyncClient(timeout=timeout, verify=verify, auth=auth)
+
+
 async def search(tenant: UUID, body: dict) -> dict:
     if not settings.opensearch_url:
         raise HTTPException(503, "Search is not configured")
     check(tenant, body)
     url = f"{settings.opensearch_url.rstrip('/')}/{settings.search_prefix}-*/_search"
     try:
-        async with httpx.AsyncClient(timeout=5) as http:
+        async with client(5) as http:
             reply = await http.post(
                 url, json=body, params={"ignore_unavailable": "true", "allow_no_indices": "true"}
             )

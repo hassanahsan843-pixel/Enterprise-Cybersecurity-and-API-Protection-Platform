@@ -6,6 +6,7 @@ Runs the same checks locally and in CI. Go and the scanners run in pinned
 containers, so nothing unsigned has to run on the host (see ADR 0005).
 """
 
+import base64
 import hmac
 import http.client
 import json
@@ -80,6 +81,8 @@ def lint() -> None:
         container(
             GO, "sh", "-c", f'cd "{where}" && test -z "$(gofmt -l . | tee /dev/stderr)" && go vet ./...'
         )
+    # The ASVS mapping: every requirement once, every linked file there, summary current.
+    run("uv", "run", "-q", "--no-project", "scripts/asvs.py", "--check")
     # Monitoring: generated rules and dashboards current, every query parses, alerts tested.
     run("uv", "run", "-q", "--no-project", "--with", "pyyaml", "observability/rules.py", "--check")
     run("uv", "run", "-q", "--no-project", "observability/dashboards.py", "--check")
@@ -116,6 +119,11 @@ def compose_image(service: str) -> str:
     """The pinned image of a third-party service, as compose.yaml names it."""
     text = (ROOT / "compose.yaml").read_text(encoding="utf-8")
     return re.search(rf"^  {service}:\n(?:    .*\n)*?    image: (\S+)", text, re.MULTILINE)[1]
+
+
+def asvs() -> None:
+    """Write the summary table of docs/security/asvs.md from its rows."""
+    run("uv", "run", "-q", "--no-project", "scripts/asvs.py")
 
 
 def rules() -> None:
@@ -246,6 +254,74 @@ for seed in sys.stdin.read().split():
 """
 
 
+# A lab certificate authority and a certificate for each TLS server, by host name.
+TLS_HOSTS = ("opensearch", "offsite")
+TLS_NAMES = {"AEGIS_CA_CERT", "AEGIS_CA_KEY"} | {
+    f"AEGIS_{h.upper()}_{p}" for h in TLS_HOSTS for p in ("CERT", "KEY")
+}
+ISSUE_CERTIFICATES = """
+import base64, datetime, ipaddress, json, sys
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+
+have, hosts = json.load(sys.stdin)
+now = datetime.datetime.now(datetime.UTC)
+out = {}
+
+def name(cn):
+    return x509.Name([x509.NameAttribute(NameOID.ORGANIZATION_NAME, "Aegis lab"), x509.NameAttribute(NameOID.COMMON_NAME, cn)])
+
+def pem(value):
+    return base64.b64encode(value).decode()
+
+def private(key):
+    return pem(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+
+def usage(**on):
+    flags = ("digital_signature content_commitment key_encipherment data_encipherment key_agreement "
+             "key_cert_sign crl_sign encipher_only decipher_only").split()
+    return x509.KeyUsage(**{f: on.get(f, False) for f in flags})
+
+fresh = not {"AEGIS_CA_CERT", "AEGIS_CA_KEY"} <= have.keys()
+if fresh:
+    ca_key = ec.generate_private_key(ec.SECP256R1())
+    ca = (
+        x509.CertificateBuilder().subject_name(name("Aegis lab CA")).issuer_name(name("Aegis lab CA"))
+        .public_key(ca_key.public_key()).serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(hours=1)).not_valid_after(now + datetime.timedelta(days=3650))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+        .add_extension(usage(key_cert_sign=True, crl_sign=True), critical=True)
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()), critical=False)
+        .sign(ca_key, hashes.SHA256())
+    )
+    out["AEGIS_CA_CERT"], out["AEGIS_CA_KEY"] = pem(ca.public_bytes(serialization.Encoding.PEM)), private(ca_key)
+else:
+    ca_key = serialization.load_pem_private_key(base64.b64decode(have["AEGIS_CA_KEY"]), None)
+    ca = x509.load_pem_x509_certificate(base64.b64decode(have["AEGIS_CA_CERT"]))
+for host in hosts:
+    prefix = f"AEGIS_{host.upper()}_"
+    if not fresh and {prefix + "CERT", prefix + "KEY"} <= have.keys():
+        continue
+    key = ec.generate_private_key(ec.SECP256R1())
+    names = [x509.DNSName(host), x509.DNSName("localhost"), x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]
+    cert = (
+        x509.CertificateBuilder().subject_name(name(host)).issuer_name(ca.subject)
+        .public_key(key.public_key()).serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(hours=1)).not_valid_after(now + datetime.timedelta(days=825))
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .add_extension(usage(digital_signature=True), critical=True)
+        .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH, ExtendedKeyUsageOID.CLIENT_AUTH]), critical=False)
+        .add_extension(x509.SubjectAlternativeName(names), critical=False)
+        .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), critical=False)
+        .sign(ca_key, hashes.SHA256())
+    )
+    out[prefix + "CERT"], out[prefix + "KEY"] = pem(cert.public_bytes(serialization.Encoding.PEM)), private(key)
+print(json.dumps(out))
+"""
+
+
 def env() -> None:
     """Add missing secrets to .env. Existing values are never changed."""
     target = ROOT / ".env"
@@ -255,8 +331,16 @@ def env() -> None:
     if have.keys() >= set(names):
         return
     for name in names:
-        if not name.endswith("_PUBLIC_KEY"):
+        if not name.endswith("_PUBLIC_KEY") and name not in TLS_NAMES:
             have.setdefault(name, token_hex(32))
+    if not have.keys() >= TLS_NAMES:
+        # The CA's key goes in and out through pipes, never a command line.
+        issued = subprocess.run(
+            ["uv", "run", "--no-project", "--with", "cryptography==49.0.0", "python", "-c", ISSUE_CERTIFICATES],
+            input=json.dumps([{k: v for k, v in have.items() if k in TLS_NAMES}, TLS_HOSTS]),
+            check=True, capture_output=True, text=True,
+        ).stdout  # fmt: skip
+        have.update(json.loads(issued))
     pairs = {
         "AEGIS_BUNDLE_PUBLIC_KEY": have["AEGIS_BUNDLE_SIGNING_KEY"],
         "AEGIS_ASSERTION_PUBLIC_KEY": have["AEGIS_ASSERTION_KEY"],
@@ -317,9 +401,11 @@ def unit() -> None:
     )
     for user in ("ADMIN", "GATEWAY", "PROCESSOR", "DETECTOR", "FEATURES"):
         os.environ[f"TEST_KAFKA_{user}"] = secret[f"AEGIS_KAFKA_{user}_PASSWORD"]
+    os.environ["TEST_OPENSEARCH_CA"] = secret["AEGIS_CA_CERT"]
+    os.environ["TEST_OPENSEARCH_PASSWORD"] = secret["AEGIS_OPENSEARCH_TEST_PASSWORD"]
     run(
         "docker", "run", "--rm", "--network", "aegis_core", "--network", "aegis_events", "--network", "aegis_search",
-        "-e", "TEST_OPENSEARCH_URL=http://opensearch:9200",
+        "-e", "TEST_OPENSEARCH_URL=https://opensearch:9200", "-e", "TEST_OPENSEARCH_CA", "-e", "TEST_OPENSEARCH_PASSWORD",
         "-e", "TEST_KAFKA_ADDR=kafka:9092", "-e", "TEST_KAFKA_ADMIN", "-e", "TEST_KAFKA_GATEWAY",
         "-e", "TEST_KAFKA_PROCESSOR", "-e", "TEST_KAFKA_DETECTOR", "-e", "TEST_KAFKA_FEATURES", "-e", "TEST_PLATFORM_URL", "-v", f"{ROOT / 'gateway'}:/src", "-w", "/src",
         "-v", "aegis-gocache:/go", "-e", "GOCACHE=/go/cache", "-e", "GOFLAGS=-tags=no_fs_access", "-e", "TEST_REDIS_ADDR=redis:6379",
@@ -559,8 +645,49 @@ def backup() -> None:
     )
 
 
+def shipped() -> float:
+    """When backup-ship last finished copying the backup volume off the machine."""
+    out = subprocess.run(["docker", "compose", "exec", "-T", "backup-ship", "cat", "/tmp/shipped"],
+                         check=False, cwd=ROOT, capture_output=True, text=True).stdout  # fmt: skip
+    return float(out.strip() or 0)
+
+
+def offsite_checks() -> None:
+    """The off-site store holds only ciphertext, refuses deletions, and is useless without the key."""
+    secret = dict(re.findall(r"^(\w+)=(.+)$", (ROOT / ".env").read_text(encoding="utf-8"), re.MULTILINE))
+    plain = subprocess.run(
+        ["docker", "compose", "exec", "-T", "offsite", "sh", "-c",
+         "grep -rl 'START WAL LOCATION' /data/postgres | wc -l"],
+        cwd=ROOT, check=True, capture_output=True, text=True,
+    ).stdout.strip()  # fmt: skip
+    if plain != "0":
+        sys.exit(f"restore drill: {plain} files in the off-site store are readable without the key")
+    # Deleting what is not there: an append-only store refuses (403) before it looks (404).
+    with tempfile.TemporaryDirectory() as tmp:
+        ca = Path(tmp) / "ca.pem"
+        ca.write_bytes(base64.b64decode(secret["AEGIS_CA_CERT"]))
+        status = subprocess.run(
+            ["docker", "run", "--rm", "-i", "--network", "aegis_offsite", "-v", f"{ca}:/ca.pem:ro",
+             "--entrypoint", "curl", "aegis-opensearch:local", "-s", "-o", "/dev/null", "-w", "%{http_code}",
+             "-K", "-", "--cacert", "/ca.pem", "-X", "DELETE", "https://offsite:8000/postgres/snapshots/" + "0" * 64],
+            input=f'user = "postgres:{secret["AEGIS_OFFSITE_PASSWORD"]}"\n',
+            cwd=ROOT, check=True, capture_output=True, text=True,
+        ).stdout  # fmt: skip
+    if status != "403":
+        sys.exit(f"restore drill: the off-site store answered {status} to a deletion, not 403")
+    wrong = subprocess.run(
+        ["docker", "compose", "exec", "-T", "-e", "RESTIC_PASSWORD=not-the-key", "backup-ship", "sh", "-c",
+         "RESTIC_CACERT=/tmp/ca.pem RESTIC_CACHE_DIR=/tmp/cache restic snapshots"],
+        check=False, cwd=ROOT, capture_output=True, text=True,
+    )  # fmt: skip
+    if wrong.returncode == 0:
+        sys.exit("restore drill: the off-site copies opened with a wrong key")
+    print("PASS  off-site store: ciphertext only, deletions refused, a wrong key opens nothing", flush=True)
+
+
 def restore_drill() -> None:
-    """Lose the database under traffic, restore it, and check that what came back is whole."""
+    """Lose the database and its local backups under traffic, restore from the encrypted off-site copy
+    alone, and check that what came back is whole."""
     run_id = token_hex(4)
 
     def simulate(*args: str) -> None:
@@ -576,6 +703,12 @@ def restore_drill() -> None:
     heads = [mark("before")]
     backup()
     heads.append(mark("after"))
+    backed_up = time.time()
+    while shipped() < backed_up:  # the new base backup off the machine
+        if time.time() - backed_up > 180:
+            sys.exit("restore drill: the base backup did not reach the off-site store within 3 minutes")
+        time.sleep(5)
+    offsite_checks()
     # A heartbeat committed twice a second until the disk is lost: the newest one
     # restored says how much was lost. Events are no measure: Kafka keeps them.
     psql("CREATE TABLE IF NOT EXISTS restore_drill_ticks (at timestamptz NOT NULL)")
@@ -592,19 +725,24 @@ def restore_drill() -> None:
     with subprocess.Popen(traffic, cwd=ROOT, stdout=subprocess.DEVNULL) as load:
         time.sleep(75)  # longer than archive_timeout, so the second incident is archived
         archived = in_postgres("ls /backup/wal | grep -vc history")
-        print(f"{archived} WAL segments archived; losing the database now", flush=True)
+        print(f"{archived} WAL segments archived; losing the database and its local backups now", flush=True)
         lost_at = time.time()
         # A crash, not a shutdown: a clean stop would archive the last WAL first.
-        run("docker", "compose", "kill", "postgres")
-        run("docker", "compose", "rm", "--force", "postgres")
-        run("docker", "volume", "rm", "aegis_postgres")
+        run("docker", "compose", "kill", "postgres", "backup-ship")
+        run("docker", "compose", "rm", "--force", "postgres", "backup-ship")
+        run("docker", "volume", "rm", "aegis_postgres", "aegis_backups")
+        # Everything comes back from the off-site copy, checked and decrypted.
+        run("docker", "compose", "run", "--rm", "--no-deps", "--entrypoint", "sh", "postgres", "-c",
+            "chown postgres:postgres /backup")  # fmt: skip
+        run("docker", "compose", "run", "--rm", "--no-deps", "backup-restore")
         latest = subprocess.run(
             ["docker", "compose", "run", "--rm", "--no-deps", "--entrypoint", "ls", "postgres", "/backup/base"],
             cwd=ROOT, check=True, capture_output=True, text=True,
         ).stdout.split()[-1]  # fmt: skip
         data = "/var/lib/postgresql/18/docker"
         run("docker", "compose", "run", "--rm", "--no-deps", "--entrypoint", "sh", "postgres", "-c",
-            f"mkdir -p {data} && cp -a /backup/base/{latest}/. {data}/ && touch {data}/recovery.signal"
+            f"pg_verifybackup -q -n /backup/base/{latest}"
+            f" && mkdir -p {data} && cp -a /backup/base/{latest}/. {data}/ && touch {data}/recovery.signal"
             f" && chown -R postgres:postgres /var/lib/postgresql && chmod 700 {data}")  # fmt: skip
         run("docker", "compose", "up", "-d", "--no-deps", "--wait", "postgres")
         while psql("SELECT pg_is_in_recovery()") != "f":
@@ -652,7 +790,8 @@ def tools(*cmd: str, check: bool = True, capture: bool = False, stdin: str | Non
     """Run a command in the pinned tools image, next to the cluster."""
     full = ["docker", "run", "--rm", "-i", "--network", "kind", "-v", "/var/run/docker.sock:/var/run/docker.sock",
             "-v", "aegis-tools-home:/home/tools", "-v", f"{ROOT}:/work", "-w", "/work",
-            "-e", "COSIGN_PASSWORD", "-e", "SYFT_REGISTRY_INSECURE_USE_HTTP=true", "aegis-tools:local", *cmd]  # fmt: skip
+            "-e", "COSIGN_PASSWORD", "-e", "COSIGN_PRIVATE_KEY", "-e", "SYFT_REGISTRY_INSECURE_USE_HTTP=true",
+            "aegis-tools:local", *cmd]  # fmt: skip
     print("+", " ".join(cmd), flush=True)
     done = subprocess.run(full, cwd=ROOT, check=False, capture_output=capture, text=True, input=stdin)
     if check and done.returncode:
@@ -792,10 +931,15 @@ def kube_deploy() -> None:
     (OUT / "scan").mkdir(exist_ok=True)
     if not (OUT / "cosign.key").exists():
         tools("sh", "-c", "cd deploy/out && cosign generate-key-pair >/dev/null")
+    # The encrypted key goes in through the environment, so whoever owns the file
+    # on this machine, the tools image's own user can sign.
+    os.environ["COSIGN_PRIVATE_KEY"] = (OUT / "cosign.key").read_text(encoding="utf-8")
     images, findings = {}, {}
     for key, source in sources.items():
         ref = images[key] = push(key, source)
         sbom = f"deploy/out/sbom/{key}.spdx.json"
+        # Written afresh: an old copy may belong to another user than the tools image's.
+        (ROOT / sbom).unlink(missing_ok=True)
         tools("syft", "-q", ref, "-o", f"spdx-json={sbom}")
         # Scanned from the SBOM: what was scanned is what was signed and what runs.
         report = subprocess.run(
@@ -808,7 +952,7 @@ def kube_deploy() -> None:
                         for v in r.get("Vulnerabilities") or []})  # fmt: skip
         findings[key] = found
         # No public transparency log: the key is the trust root of this staging cluster.
-        sign = ["--key", "deploy/out/cosign.key", "--tlog-upload=false", "--allow-http-registry", "-y"]
+        sign = ["--key", "env://COSIGN_PRIVATE_KEY", "--tlog-upload=false", "--allow-http-registry", "-y"]
         tools("cosign", "sign", *sign, ref)
         tools("cosign", "attest", *sign, "--type", "spdxjson", "--predicate", sbom, ref)
     # Before anything is released: each signature, and the signed SBOM, checks out against our key.
@@ -1116,6 +1260,7 @@ STEPS = (
     load,
     capacity,
     alert_drill,
+    asvs,
     rules,
     kube_up,
     kube_deploy,

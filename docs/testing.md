@@ -221,7 +221,8 @@ The dashboard's type check and tests run inside the control-plane image build, s
 
 | Test | Result |
 |---|---|
-| Indexing with a real OpenSearch | The template takes every event field and refuses unknown ones; an event indexed twice is there once; setup can repeat |
+| Indexing with a real OpenSearch | The template takes every event field and refuses unknown ones; an event indexed twice is there once; setup can repeat; the retention policy attaches to new indices |
+| OpenSearch's security plugin (G7f) | Refused: no login (401), a wrong password (401), a server certificate from anyone but the lab authority, plain HTTP, the test user reading or deleting events, reading the security index, or changing users (403) |
 | A refused event, an overloaded cluster | The refused event is skipped and counted; overload makes the batch come again |
 | Search by two tenants | Each sees only its own events, in its counts as well |
 | `*`, `tenant_id:<other>`, `* OR 1=1`, JSON | Matched as words: nothing found, nothing from another tenant |
@@ -308,8 +309,9 @@ The suite is not part of `check`: its numbers depend on the machine. Running it 
 
 ## Restore drill
 
-`dev.py restore-drill` writes an incident with an evidence chain, takes a base backup, writes a second incident, then keeps 50 requests a second and a heartbeat row every half second going. It kills Postgres with SIGKILL, deletes its volume, and restores from the backup and the WAL archive. It passes when:
+`dev.py restore-drill` writes an incident with an evidence chain, takes a base backup, waits until the backup is copied off the machine, and writes a second incident. It checks the off-site store: no backup file there is readable, a deletion is refused, and a wrong key opens nothing. Then it keeps 50 requests a second and a heartbeat row every half second going, kills Postgres with SIGKILL, deletes its volume **and the local backups**, brings the encrypted copy back (every pack read and checked, every file verified), checks the base backup against its manifest, and restores from it and the WAL archive. It passes when:
 
+- the off-site checks pass;
 - both incidents are back with exactly the chain heads they had when written;
 - both tenants' audit chains verify;
 - the platform recovers;
@@ -377,6 +379,10 @@ the chart lints.
 | Outage drill | After gateways were replaced, the health page stayed red for an hour because of their old names | Silent for 5 minutes means gone: listed, not counted |
 | Restore drill | The first version stopped Postgres cleanly, which archives the last WAL, and showed 0.1 s of loss | Killed with SIGKILL, as a crash: 23 s |
 | Restore drill | Measured with events, data loss came out negative: Kafka kept the outage's events and they were stored after the restore | A heartbeat table measures it |
+| OpenSearch security plugin | With the plugin on, the retention policy never attached to new indices: the index's creator also needs `indices:admin/opensearch/ism/managedindex`, and nothing says so but a log line | Permission granted to the indexer; the integration test checks that retention attaches |
+| OpenSearch security plugin | A wildcard search over indices the user may not read answers 200 with nothing, not 403 | The refusal tests name a concrete index |
+| G7 gate, cluster from empty | The tools image had become non-root in G7d after the last run from empty: it could no longer overwrite SBOMs, or read the signing key, written by its earlier root self | SBOMs written afresh; the encrypted key handed to cosign through the environment |
+| ASVS mapping | Four rows first cited tests that do not test what the row claimed | Each citation checked against the test; lint now checks that every cited file exists and that every Level 1 and 2 requirement appears once |
 | First Prometheus run | Worker processes export the gateway's policy-contact metric as 0, so "no contact with the control plane" would have paged for every worker | Rules and the dashboard look at gateways only; a promtool test keeps it so |
 | Alert drill design | Gateways found through DNS vanish when stopped, so "one gateway down" could never fire | Scraped by name, one target per replica |
 | Kubernetes deploy | Kafka never became ready: its health check, copied from Compose, connected through its own Service, which only routes to pods that are already ready | Probes ask the pod itself |

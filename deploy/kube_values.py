@@ -55,7 +55,7 @@ EDGE_SERVICES = {"envoy": {"http": 8080}, "gateway": {"grpc": 9000, "admin": 900
 
 USERS = {
     "aegis-gateway": 65532, "aegis-control-plane": 65532, "aegis-lab": 65532, "aegis-ml-worker": 65532,
-    "aegis-scanner": 65532, "aegis-keycloak": 1000, "opensearch": 1000, "kafka": 1000, "redis": 999, "envoy": 101,
+    "aegis-scanner": 65532, "aegis-keycloak": 1000, "aegis-opensearch": 1000, "kafka": 1000, "redis": 999, "envoy": 101,
 }  # fmt: skip
 # Read-only root file systems as in Compose, and for these too, which work with one.
 READ_ONLY_TOO = {"envoy", "migrate"}

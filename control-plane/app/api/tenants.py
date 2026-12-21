@@ -6,6 +6,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import insert, select, text, update
 
+from app import search
 from app.config import settings
 from app.db import platform_tx
 from app.models import TenantIn
@@ -106,7 +107,7 @@ async def health(op: Annotated[Operator, Depends(require("gateways:read"))]):
     found = {"status": "not configured"}
     if settings.opensearch_url:
         try:
-            async with httpx.AsyncClient(timeout=3) as http:
+            async with search.client(3) as http:
                 cluster = (await http.get(f"{settings.opensearch_url}/_cluster/health")).json()
                 counted = await http.get(f"{settings.opensearch_url}/{settings.search_prefix}-*/_count")
             found = {"status": cluster["status"], "documents": counted.json().get("count", 0)}

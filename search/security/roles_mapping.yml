@@ -1,0 +1,4 @@
+_meta: { type: rolesmapping, config_version: 2 }
+aegis_indexer: { users: [indexer] }
+aegis_reader: { users: [reader] }
+aegis_tester: { users: [tester] }

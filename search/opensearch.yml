@@ -1,0 +1,25 @@
+cluster.name: aegis
+network.host: 0.0.0.0
+
+# Certificates are written by aegis-start.sh from the environment.
+plugins.security.ssl.transport.pemcert_filepath: aegis/node.pem
+plugins.security.ssl.transport.pemkey_filepath: aegis/node-key.pem
+plugins.security.ssl.transport.pemtrustedcas_filepath: aegis/ca.pem
+plugins.security.ssl.transport.enforce_hostname_verification: false
+plugins.security.ssl.http.enabled: true
+plugins.security.ssl.http.pemcert_filepath: aegis/node.pem
+plugins.security.ssl.http.pemkey_filepath: aegis/node-key.pem
+plugins.security.ssl.http.pemtrustedcas_filepath: aegis/ca.pem
+plugins.security.ssl.http.enabled_protocols: ["TLSv1.3", "TLSv1.2"]
+plugins.security.nodes_dn: ["CN=opensearch,O=Aegis lab"]
+
+# The files in opensearch-security become the security index on first start.
+# Afterwards they are not read again: a new user needs a new volume.
+plugins.security.allow_default_init_securityindex: true
+plugins.security.system_indices.enabled: true
+# Nobody may change users or roles through the REST API.
+plugins.security.restapi.roles_enabled: []
+# Refused logins and missing permissions are recorded in security-auditlog-*.
+plugins.security.audit.type: internal_opensearch
+plugins.security.audit.config.disabled_rest_categories: [AUTHENTICATED, GRANTED_PRIVILEGES]
+plugins.security.audit.config.disabled_transport_categories: [AUTHENTICATED, GRANTED_PRIVILEGES]
