@@ -7,7 +7,6 @@ import os
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
-import httpx
 import pytest
 from app import search
 from app.config import settings
@@ -38,13 +37,14 @@ def doc(tenant: str, minutes_ago: float = 1, **change) -> dict:
 
 
 async def store(docs: list[dict]) -> None:
-    async with httpx.AsyncClient(base_url=URL, timeout=10) as http:
-        assert (await http.put(f"/_index_template/{settings.search_prefix}", json=TEMPLATE)).is_success
+    # As the tests' own search user, over TLS: the same client the control plane uses.
+    async with search.client(10) as http:
+        assert (await http.put(f"{URL}/_index_template/{settings.search_prefix}", json=TEMPLATE)).is_success
         index = f"{settings.search_prefix}-{datetime.now(UTC):%Y.%m.%d}"
         lines = []
         for d in docs:
             lines += [f'{{"index":{{"_index":"{index}","_id":"{d["event_id"]}"}}}}', json.dumps(d)]
-        reply = await http.post("/_bulk", content="\n".join(lines) + "\n", params={"refresh": "true"},
+        reply = await http.post(f"{URL}/_bulk", content="\n".join(lines) + "\n", params={"refresh": "true"},
                                 headers={"Content-Type": "application/x-ndjson"})  # fmt: skip
         assert reply.is_success and not reply.json()["errors"], reply.text
 

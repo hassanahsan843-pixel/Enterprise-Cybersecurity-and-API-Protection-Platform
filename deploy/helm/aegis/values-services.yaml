@@ -24,6 +24,10 @@ services:
         secret: AEGIS_KEY_PEPPER
       - name: AEGIS_OIDC_CLIENT_SECRET
         secret: AEGIS_OIDC_CLIENT_SECRET
+      - name: AEGIS_OPENSEARCH_CA
+        secret: AEGIS_CA_CERT
+      - name: AEGIS_OPENSEARCH_PASSWORD
+        secret: AEGIS_OPENSEARCH_READER_PASSWORD
       - name: AEGIS_SCANNER_TOKEN
         secret: AEGIS_SCANNER_TOKEN
       - name: AEGIS_SESSION_KEY
@@ -39,7 +43,9 @@ services:
       - name: AEGIS_OIDC_ISSUER
         value: http://127.0.0.1:18081/realms/aegis
       - name: AEGIS_OPENSEARCH_URL
-        value: http://opensearch:9200
+        value: https://opensearch:9200
+      - name: AEGIS_OPENSEARCH_USER
+        value: reader
       - name: AEGIS_PLATFORM_URL
         value: postgresql+asyncpg://aegis_platform:$(AEGIS_PLATFORM_PASSWORD)@postgres-rw/aegis
       - name: AEGIS_PUBLIC_URL
@@ -333,10 +339,16 @@ services:
       env:
       - name: AEGIS_KAFKA_PASSWORD
         secret: AEGIS_KAFKA_INDEXER_PASSWORD
+      - name: AEGIS_OPENSEARCH_CA
+        secret: AEGIS_CA_CERT
+      - name: AEGIS_OPENSEARCH_PASSWORD
+        secret: AEGIS_OPENSEARCH_INDEXER_PASSWORD
       - name: AEGIS_KAFKA_ADDR
         value: kafka:9092
       - name: AEGIS_OPENSEARCH_URL
-        value: http://opensearch:9200
+        value: https://opensearch:9200
+      - name: AEGIS_OPENSEARCH_USER
+        value: indexer
       user: 65532
       readOnly: true
       resources:
@@ -561,16 +573,26 @@ services:
     pool: platform
     containers:
     - name: opensearch
-      image: opensearch
+      image: aegis-opensearch
       env:
+      - name: AEGIS_CA_CERT
+        secret: AEGIS_CA_CERT
+      - name: AEGIS_OPENSEARCH_CERT
+        secret: AEGIS_OPENSEARCH_CERT
+      - name: AEGIS_OPENSEARCH_INDEXER_PASSWORD
+        secret: AEGIS_OPENSEARCH_INDEXER_PASSWORD
+      - name: AEGIS_OPENSEARCH_KEY
+        secret: AEGIS_OPENSEARCH_KEY
+      - name: AEGIS_OPENSEARCH_READER_PASSWORD
+        secret: AEGIS_OPENSEARCH_READER_PASSWORD
+      - name: AEGIS_OPENSEARCH_TEST_PASSWORD
+        secret: AEGIS_OPENSEARCH_TEST_PASSWORD
       - name: DISABLE_INSTALL_DEMO_CONFIG
-        value: 'true'
-      - name: DISABLE_SECURITY_PLUGIN
         value: 'true'
       - name: OPENSEARCH_JAVA_OPTS
         value: -Xms512m -Xmx512m
       - name: action.auto_create_index
-        value: +.*,+events-*,+test-*,-*
+        value: +.*,+security-auditlog-*,+events-*,+test-*,-*
       - name: discovery.type
         value: single-node
       user: 1000
@@ -582,9 +604,11 @@ services:
         http: 9200
       probe:
         exec:
-        - sh
-        - -c
-        - curl -fs 'http://127.0.0.1:9200/_cluster/health?wait_for_status=yellow&timeout=1s'
+        - curl
+        - -fs
+        - --cacert
+        - config/aegis/ca.pem
+        - https://localhost:9200/_plugins/_security/health
       mounts:
       - name: opensearch
         path: /usr/share/opensearch/data

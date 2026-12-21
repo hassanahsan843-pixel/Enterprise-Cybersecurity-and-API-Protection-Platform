@@ -25,8 +25,10 @@ Each of these is a way to hurt the platform:
 - **Template.** The index template maps every field and refuses unknown ones (`dynamic: strict`). OpenSearch creates no indices except system indices and ours.
 - **Retention.** An index state management policy deletes indices older than 30 days. The database remains the record.
 - **Access.** OpenSearch runs on an internal network shared only with the indexer and the control plane. Nothing else, including the browser, can reach it.
-  - Its security plugin is off. The plugin needs certificates for every node, and its demo certificates are public, so they protect nothing.
-  - The control plane is therefore the only gate. Turning the plugin on, with real certificates and per-service users, is part of G7.
+  - Since G7f its security plugin is on (`search/`): TLS on the HTTP and transport ports with certificates from the lab authority (`dev.py env`), no anonymous access, and one user per client. `indexer` may write `events-*` and manage their template and retention; `reader`, the control plane, may only read them; `tester` may touch only `test-*`. Nobody can change users through the API, and refused access is recorded in OpenSearch's audit log.
+  - The users and roles are loaded into the security index on first start only: changing them means a new volume.
+  - The control plane still adds the tenant filter to every query. The plugin limits what each service can do; it does not separate tenants, because the control plane reads for all of them.
+  - Found while turning it on: whoever creates an index needs `indices:admin/opensearch/ism/managedindex`, or the retention policy silently never attaches. A test now checks that it does.
 
 ### Every query built in one place, with the tenant first
 

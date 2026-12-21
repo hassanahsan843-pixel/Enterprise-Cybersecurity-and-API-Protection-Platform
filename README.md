@@ -55,6 +55,7 @@ uv run --no-project scripts/dev.py down
 - [Testing and results](docs/testing.md)
 - [Implementation plan](docs/IMPLEMENTATION_PLAN.md)
 - [Threat model](docs/security/threat-model.md)
+- [OWASP ASVS 5.0 Level 2 mapping, with evidence and gaps](docs/security/asvs.md)
 - [Deploying to Kubernetes](docs/deployment.md)
 - [Operations: objectives, alerts, dashboards](docs/operations.md) and [runbooks](docs/runbooks.md)
 - [Backup and recovery](docs/backup-recovery.md)

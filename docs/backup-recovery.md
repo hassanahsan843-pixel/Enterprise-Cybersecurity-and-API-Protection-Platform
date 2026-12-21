@@ -17,7 +17,22 @@ What is backed up, how to restore it, and what the last drill measured. Targets 
 
 - **WAL archive.** `archive_command` copies every finished WAL segment to `/backup/wal`, at least once a minute (`archive_timeout=60`). A crash loses at most the segment being written: up to a minute of changes.
 - **Base backups.** `dev.py backup` runs `pg_basebackup` (plain format, WAL included) and then `pg_verifybackup` against the backup's manifest. The three newest are kept, and `pg_archivecleanup` removes WAL that only older backups needed.
-- **Where.** The `backups` volume, on the same machine as the database. **That protects against a lost database volume, not a lost machine.** Production keeps backups elsewhere and encrypted (object storage through the database operator, G7d).
+- **Where.** The `backups` volume, on the same machine as the database, and a copy off the machine (below).
+
+## The copy off the machine
+
+`backup-ship` copies the whole `backups` volume, base backups and WAL, to the off-site store every minute with [restic](https://restic.net/):
+
+- **Encrypted before it leaves.** restic encrypts and authenticates everything with a key derived from `AEGIS_BACKUP_PASSWORD`. The store holds ciphertext only: the drill checks that no backup file there can be read as plain text.
+- **Append-only.** The store (`offsite`, a restic REST server) accepts new data but refuses changes and deletions, so a compromised platform cannot destroy the copies. Old copies are pruned by whoever runs the store, never by the platform. The drill checks that a deletion is refused.
+- **Its own login, its own network, TLS 1.3.** The store's certificate comes from the lab authority, which the copier alone trusts.
+- **Only the copier reaches it.** `backup-ship` mounts the backups read-only and is on no other network.
+
+**Keep `AEGIS_BACKUP_PASSWORD` somewhere other than this machine** (a password manager, or on paper in a safe). Without it the copies cannot be read; with only the machine's `.env`, a lost machine takes the key with it.
+
+**What is real and what stands in.** The copy, the encryption, the append-only store and the restore from it are real. The store runs on the same laptop, as a container with its own volume, because the lab has no second machine; in a deployment it runs elsewhere (another host, or object storage with object lock), and only `RESTIC_REPOSITORY` changes.
+
+Off-site, at most about two minutes of changes are missing: a WAL segment waits up to a minute to be archived, then up to a minute to be copied.
 
 Take a base backup daily, and before every upgrade:
 
@@ -27,13 +42,20 @@ uv run --no-project scripts/dev.py backup
 
 ## Restoring
 
-`dev.py restore-drill` does all of this and checks the result. By hand:
+`dev.py restore-drill` does all of this from the off-site copy and checks the result. By hand, if the local `backups` volume is lost too, first bring the newest copy back:
+
+```
+docker compose run --rm --no-deps --entrypoint sh postgres -c "chown postgres:postgres /backup"
+docker compose run --rm --no-deps backup-restore
+```
+
+It reads back and checks every encrypted pack (`restic check --read-data`), restores, and verifies every restored file. Then, with the backups in place:
 
 1. Stop what writes: `docker compose stop control-plane processor detector featurizer indexer ml-worker scanner`. Gateways keep enforcing from their copy of the policies.
 2. Remove the broken database: `docker compose rm --stop --force postgres`, then `docker volume rm aegis_postgres`.
-3. Copy the newest base backup into a new data directory and ask for recovery:
+3. Check the newest base backup against its manifest, copy it into a new data directory, and ask for recovery:
    ```
-   docker compose run --rm --no-deps --entrypoint sh postgres -c "mkdir -p /var/lib/postgresql/18/docker && cp -a /backup/base/<newest>/. /var/lib/postgresql/18/docker/ && touch /var/lib/postgresql/18/docker/recovery.signal && chown -R postgres:postgres /var/lib/postgresql && chmod 700 /var/lib/postgresql/18/docker"
+   docker compose run --rm --no-deps --entrypoint sh postgres -c "pg_verifybackup -q -n /backup/base/<newest> && mkdir -p /var/lib/postgresql/18/docker && cp -a /backup/base/<newest>/. /var/lib/postgresql/18/docker/ && touch /var/lib/postgresql/18/docker/recovery.signal && chown -R postgres:postgres /var/lib/postgresql && chmod 700 /var/lib/postgresql/18/docker"
    ```
 4. Start it: `docker compose up -d --no-deps --wait postgres`. It replays the archive to the end, then starts a new timeline. Wait until `SELECT pg_is_in_recovery()` is false.
 5. Start the rest: `docker compose up -d --wait --no-recreate`.
@@ -48,9 +70,11 @@ To restore to a point in time instead, before step 4 add `recovery_target_time =
 
 Taken on the development laptop by `dev.py restore-drill`, which `dev.py e2e` runs every time:
 
-- Postgres was killed with SIGKILL while 50 requests a second arrived and a heartbeat row was committed every half second. Then its volume was deleted.
-- **Data lost:** the last **23 s** of writes, against 15 minutes.
-- **Recovery:** **18 s** from losing the disk to serving again, against 1 hour.
+- Postgres was killed with SIGKILL while 50 requests a second arrived and a heartbeat row was committed every half second. Then its volume **and the local backup volume** were deleted: everything came back from the encrypted off-site copy.
+- Before the loss: the off-site store held no readable backup file, refused a deletion with 403, and a wrong key opened nothing.
+- The restore read back and checked all 15 packs of the off-site copy, restored 1.0 GiB, and verified 3,819 files; `pg_verifybackup` then checked the base backup against its manifest.
+- **Data lost:** the last **31.8 s** of writes, against 15 minutes.
+- **Recovery:** **27 s** from losing the disks to serving again, against 1 hour.
 - Incidents written before and after the base backup came back with their evidence chains unchanged: the same head hash as when they were written.
 - Both tenants' audit chains verified.
 - Events from the outage were not lost: Kafka held them until the processor could store them again.
