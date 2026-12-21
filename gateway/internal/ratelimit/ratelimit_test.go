@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+
+	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/labtls/labtest"
 )
 
 func client(t *testing.T) *redis.Client {
@@ -19,8 +21,7 @@ func client(t *testing.T) *redis.Client {
 	if addr == "" {
 		t.Skip("TEST_REDIS_ADDR is not set")
 	}
-	c := redis.NewClient(&redis.Options{Addr: addr, Password: os.Getenv("TEST_REDIS_PASSWORD")})
-	t.Cleanup(func() { _ = c.Close() })
+	c := labtest.Redis(t, addr, os.Getenv("TEST_REDIS_PASSWORD"))
 	return c
 }
 

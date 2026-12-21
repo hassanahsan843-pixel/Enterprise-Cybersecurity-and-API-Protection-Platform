@@ -860,6 +860,21 @@ Delivered in parts:
 
   The gate run found two faults from G7d's switch of the tools image to a non-root user. Files the image had written as root, the SBOMs and the signing key, could no longer be overwritten or read. The deploy now writes SBOMs afresh and passes the encrypted key to cosign through the environment.
 
+**After G7: TLS on every connection** ([ADR 0023](adr/0023-tls-everywhere.md)). The largest gap in the ASVS mapping is closed:
+
+- **Edge.** Envoy, the console, Keycloak, Prometheus, Alertmanager and Grafana serve HTTPS only, with `Strict-Transport-Security`. `dev.py attack` checks every published port: TLS 1.2 or later with the lab's certificate, and no answer to plain HTTP or TLS 1.1.
+- **Inside.** Postgres (both, in Compose and through the operator), Redis, Kafka (SASL inside TLS), Keycloak, the gateways' gRPC, admin and metrics ports and the workers' metrics all use TLS. Clients trust only the lab authority, check names and never fall back to plaintext. Live tests prove that Postgres, Redis and Kafka refuse plaintext, TLS 1.1 and other authorities. In the cluster, every database connection read TLS 1.3.
+- **Still plaintext:** Envoy to the tenants' backends, Keycloak's management port (health only) and ZAP's API. The edge certificates come from a private authority. The ASVS count moved from 145 met, 52 partial, 14 gaps to 150, 50, 11.
+- **Gate.** From an empty cluster: `kube-up` 99 s; `kube-deploy` 458 s (no fixable critical in 11 images), release ready in 143 s; upgrade 30 s; `kube-smoke` 97 s with 80 checks passed; rollback in 28 s with 0 of 3,700 requests undecided. The full `dev.py check` passed with everything on TLS: 210 attack checks passed, none failed; the control plane's 661 tests, the scanner's 39 and the scoring worker's 42; the restore drill (54.1 s of writes lost, serving again in 25 s); the alert drill (an alert 160 s after a gateway stopped, cleared 45 s after it came back); load and browser tests. Hardware: one laptop; not a capacity figure.
+- **Faults found:**
+  - the key file mask stopped a fresh Postgres from starting;
+  - attack probes used plain sockets or the system's authorities;
+  - the scanner could not verify the gateway;
+  - the migration job had no writable `/tmp` in the cluster;
+  - Node checks the edge's certificate against the `Host` header, so the certificate now also names `*.lab.test`;
+  - the restore drill's fixed wait could end before any heartbeat reached the off-site copy. It now waits for evidence;
+  - the deploy copied the authority's private key into the cluster. It now stays on the issuing machine.
+
 ---
 
 ## 13. Where the project can get stuck

@@ -2,6 +2,7 @@ package detect
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kgo"
 
+	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/labtls"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/pipeline"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/risk"
 )
@@ -47,6 +49,7 @@ var (
 
 type Detector struct {
 	Database string
+	TLS      *tls.Config // required for the database when set; trusted authority only
 	Topic    string
 	Connect  func(...kgo.Opt) (*kgo.Client, error)
 	// Scores tells the gateways. Without it, scores are only stored.
@@ -100,7 +103,14 @@ type change struct {
 }
 
 func (d *Detector) work(ctx context.Context) error {
-	db, err := pgx.Connect(ctx, d.Database)
+	config, err := pgx.ParseConfig(d.Database)
+	if err != nil {
+		return err
+	}
+	if d.TLS != nil {
+		labtls.Postgres(&config.Config, d.TLS)
+	}
+	db, err := pgx.ConnectConfig(ctx, config)
 	if err != nil {
 		return err
 	}

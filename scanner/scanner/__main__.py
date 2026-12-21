@@ -4,8 +4,10 @@ It holds no database access, no policies and no customer data. A backend that
 takes it over gains a token that can fetch and answer this work, no more.
 """
 
+import base64
 import logging
 import os
+import ssl
 import time
 
 import httpx
@@ -47,11 +49,14 @@ def main() -> None:
     token = {"Authorization": f"Bearer {os.environ['AEGIS_SCANNER_TOKEN']}"}
     # trust_env is off, so no proxy setting can redirect either connection.
     options = {"trust_env": False, "follow_redirects": False}
+    # The control plane and the gateway: TLS, and the lab authority only.
+    secure = ssl.create_default_context(cadata=base64.b64decode(os.environ["AEGIS_CA_CERT"]).decode())
     with (
         httpx.Client(
-            base_url=os.environ["AEGIS_CONTROL_URL"], headers=token, timeout=10, **options
+            base_url=os.environ["AEGIS_CONTROL_URL"], headers=token, timeout=10, verify=secure, **options
         ) as control,
-        httpx.Client(timeout=discovery.LIMITS, **options) as backends,
+        # Backends directly, and the gateway over TLS for scans through it.
+        httpx.Client(timeout=discovery.LIMITS, verify=secure, **options) as backends,
         httpx.Client(
             base_url=os.environ["AEGIS_ZAP_URL"],
             headers={"X-ZAP-API-Key": os.environ["AEGIS_ZAP_KEY"]},

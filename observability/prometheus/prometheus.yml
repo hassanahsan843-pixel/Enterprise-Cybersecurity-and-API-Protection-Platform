@@ -8,14 +8,18 @@ global:
 rule_files: [/etc/prometheus/rules/*.yml]
 
 alerting:
-  alertmanagers: [{ static_configs: [{ targets: ["alertmanager:9093"] }] }]
+  alertmanagers: [{ scheme: https, tls_config: { ca_file: /tls/ca.pem }, static_configs: [{ targets: ["alertmanager:9093"] }] }]
 
 scrape_configs:
   - job_name: gateway
+    scheme: https
+    tls_config: { ca_file: /tls/ca.pem, server_name: gateway }
     # By name, one per replica in compose.yaml (deploy.replicas): a stopped
     # replica then reads up == 0 instead of vanishing from DNS unnoticed.
     static_configs: [{ targets: ["aegis-gateway-1:9002", "aegis-gateway-2:9002"] }]
   - job_name: pipeline
+    scheme: https
+    tls_config: { ca_file: /tls/ca.pem }
     static_configs:
       - targets: ["processor:9003"]
         labels: { worker: processor }
@@ -26,8 +30,14 @@ scrape_configs:
       - targets: ["indexer:9003"]
         labels: { worker: indexer }
   - job_name: ml
+    scheme: https
+    tls_config: { ca_file: /tls/ca.pem }
     static_configs: [{ targets: ["ml-worker:9100"] }]
   - job_name: prometheus
+    scheme: https
+    tls_config: { ca_file: /tls/ca.pem, server_name: prometheus }
     static_configs: [{ targets: ["localhost:9090"] }]
   - job_name: alertmanager
+    scheme: https
+    tls_config: { ca_file: /tls/ca.pem }
     static_configs: [{ targets: ["alertmanager:9093"] }]

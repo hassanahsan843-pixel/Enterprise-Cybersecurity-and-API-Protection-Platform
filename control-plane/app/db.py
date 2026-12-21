@@ -7,10 +7,20 @@ from uuid import UUID
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
+from app import tls
 from app.config import settings
 
-_app = create_async_engine(settings.app_url, pool_size=10, max_overflow=5, pool_pre_ping=True)
-_platform = create_async_engine(settings.platform_url, pool_size=10, max_overflow=5, pool_pre_ping=True)
+# TLS to the database, checking its certificate and name; no plaintext fallback.
+_app = create_async_engine(
+    settings.app_url, pool_size=10, max_overflow=5, pool_pre_ping=True, connect_args={"ssl": tls.context()}
+)
+_platform = create_async_engine(
+    settings.platform_url,
+    pool_size=10,
+    max_overflow=5,
+    pool_pre_ping=True,
+    connect_args={"ssl": tls.context()},
+)
 
 
 @asynccontextmanager

@@ -19,11 +19,16 @@ services:
       AEGIS_APP_PASSWORD: ${AEGIS_APP_PASSWORD:?}
       AEGIS_PLATFORM_PASSWORD: ${AEGIS_PLATFORM_PASSWORD:?}
       AEGIS_INGEST_PASSWORD: ${AEGIS_INGEST_PASSWORD:?}
+      AEGIS_TLS_CERT: ${AEGIS_POSTGRES_CERT:?}
+      AEGIS_TLS_KEY: ${AEGIS_POSTGRES_KEY:?}
     networks: [core, scoring]
     # Every finished WAL segment is copied to the backup volume, at least once a
     # minute when quiet: at most about a minute of data is lost with the disk.
     # restore_command is only used while recovering (dev.py restore-drill).
+    # Network connections need TLS (database/tls.sh).
     entrypoint:
+      - sh
+      - /tls.sh
       - sh
       - -c
       - mkdir -p /backup/wal /backup/base && chown postgres:postgres /backup /backup/wal /backup/base && exec docker-entrypoint.sh "$$@"
@@ -40,7 +45,18 @@ services:
       - archive_timeout=60
       - -c
       - restore_command=cp /backup/wal/%f %p
+      - -c
+      - ssl=on
+      - -c
+      - ssl_min_protocol_version=TLSv1.2
+      - -c
+      - ssl_cert_file=/run/tls/server.crt
+      - -c
+      - ssl_key_file=/run/tls/server.key
+      - -c
+      - hba_file=/run/tls/pg_hba.conf
     volumes:
+      - ./database/tls.sh:/tls.sh:ro
       - ./database/init:/docker-entrypoint-initdb.d:ro
       - postgres:/var/lib/postgresql
       # Copied off the machine, encrypted, by backup-ship.
@@ -55,12 +71,29 @@ services:
   redis:
     image: redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
     # Counters only: nothing here needs to survive a restart.
-    command: [redis-server, --save, "", --appendonly, "no", --maxmemory, 256mb, --maxmemory-policy, volatile-ttl, --requirepass, "${AEGIS_REDIS_PASSWORD:?}"]
-    environment: { AEGIS_REDIS_PASSWORD: "${AEGIS_REDIS_PASSWORD:?}" }
+    # TLS only: the plaintext port is off. The certificate is written to memory first.
+    entrypoint:
+      - sh
+      - -c
+      - >-
+        umask 077 && printf %s "$$AEGIS_TLS_CERT" | base64 -d > /tls/cert.pem
+        && printf %s "$$AEGIS_TLS_KEY" | base64 -d > /tls/key.pem
+        && printf %s "$$AEGIS_CA_CERT" | base64 -d > /tls/ca.pem && { [ "$$(id -u)" != 0 ] || chown -R redis:redis /tls; }
+        && unset AEGIS_TLS_KEY && exec docker-entrypoint.sh "$$@"
+      - redis
+    command: [redis-server, --save, "", --appendonly, "no", --maxmemory, 256mb, --maxmemory-policy, volatile-ttl, --requirepass, "${AEGIS_REDIS_PASSWORD:?}",
+              --port, "0", --tls-port, "6379", --tls-cert-file, /tls/cert.pem, --tls-key-file, /tls/key.pem, --tls-ca-cert-file, /tls/ca.pem,
+              --tls-auth-clients, "no", --tls-protocols, "TLSv1.2 TLSv1.3"]
+    environment:
+      AEGIS_REDIS_PASSWORD: ${AEGIS_REDIS_PASSWORD:?}
+      AEGIS_CA_CERT: ${AEGIS_CA_CERT:?}
+      AEGIS_TLS_CERT: ${AEGIS_REDIS_CERT:?}
+      AEGIS_TLS_KEY: ${AEGIS_REDIS_KEY:?}
     networks: [core]
     read_only: true
+    tmpfs: [/tls]
     healthcheck:
-      test: [CMD-SHELL, "redis-cli -a \"$$AEGIS_REDIS_PASSWORD\" --no-auth-warning ping | grep -q PONG"]
+      test: [CMD-SHELL, "redis-cli --tls --cacert /tls/ca.pem -a \"$$AEGIS_REDIS_PASSWORD\" --no-auth-warning ping | grep -q PONG"]
       interval: 2s
       retries: 30
     restart: unless-stopped
@@ -70,16 +103,37 @@ services:
     image: aegis-control-plane:local
     command: [alembic, -c, /database/alembic.ini, upgrade, head]
     environment:
+      AEGIS_CA_CERT: ${AEGIS_CA_CERT:?} # the lab authority, the only one trusted
       AEGIS_MIGRATION_URL: postgresql+psycopg://aegis_owner:${AEGIS_OWNER_PASSWORD:?}@postgres/aegis
     networks: [core]
+    read_only: true
+    tmpfs: [/tmp] # the authority, written for libpq
     depends_on: { postgres: { condition: service_healthy } }
 
   # Separate from the platform's database, so neither can read the other.
   identity-db:
     image: postgres:18.7-alpine@sha256:5a7b763f3942d5a6fb42d1d966db8b86de69dfb6ebe7a95670231bc110622a9d
-    environment: { POSTGRES_DB: keycloak, POSTGRES_USER: keycloak, POSTGRES_PASSWORD: "${KEYCLOAK_DB_PASSWORD:?run scripts/dev.py env}" }
+    environment:
+      POSTGRES_DB: keycloak
+      POSTGRES_USER: keycloak
+      POSTGRES_PASSWORD: ${KEYCLOAK_DB_PASSWORD:?run scripts/dev.py env}
+      AEGIS_TLS_CERT: ${AEGIS_IDENTITY_DB_CERT:?}
+      AEGIS_TLS_KEY: ${AEGIS_IDENTITY_DB_KEY:?}
     networks: [identity]
-    volumes: [identity:/var/lib/postgresql]
+    entrypoint: [sh, /tls.sh, docker-entrypoint.sh]
+    command:
+      - postgres
+      - -c
+      - ssl=on
+      - -c
+      - ssl_min_protocol_version=TLSv1.2
+      - -c
+      - ssl_cert_file=/run/tls/server.crt
+      - -c
+      - ssl_key_file=/run/tls/server.key
+      - -c
+      - hba_file=/run/tls/pg_hba.conf
+    volumes: [identity:/var/lib/postgresql, ./database/tls.sh:/tls.sh:ro]
     healthcheck:
       test: [CMD, pg_isready, -h, 127.0.0.1, -U, keycloak, -d, keycloak]
       interval: 2s
@@ -90,21 +144,30 @@ services:
     build: ./identity/keycloak
     image: aegis-keycloak:local
     environment:
-      KC_DB_URL: jdbc:postgresql://identity-db/keycloak
+      KC_DB_URL: jdbc:postgresql://identity-db/keycloak?sslmode=verify-full&sslrootcert=/tmp/tls/ca.pem
       KC_DB_USERNAME: keycloak
       KC_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:?}
       KC_BOOTSTRAP_ADMIN_USERNAME: admin
       KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?}
-      KC_HTTP_ENABLED: "true" # TLS comes in G7
-      KC_HOSTNAME: http://127.0.0.1:18081
+      # HTTPS only. The management port (health only) stays inside the container
+      # network in plain HTTP, where only health checks ask it.
+      KC_HTTPS_CERTIFICATE_FILE: /tmp/tls/cert.pem
+      KC_HTTPS_CERTIFICATE_KEY_FILE: /tmp/tls/key.pem
+      KC_HTTPS_PROTOCOLS: TLSv1.3,TLSv1.2
+      KC_HTTP_MANAGEMENT_SCHEME: http
+      KC_TRUSTSTORE_PATHS: /tmp/tls/ca.pem
+      KC_HOSTNAME: https://127.0.0.1:18081
       KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+      AEGIS_CA_CERT: ${AEGIS_CA_CERT:?} # the lab authority, the only one trusted
+      AEGIS_TLS_CERT: ${AEGIS_KEYCLOAK_CERT:?}
+      AEGIS_TLS_KEY: ${AEGIS_KEYCLOAK_KEY:?}
       # Filled into the realm file at the first start.
-      AEGIS_PUBLIC_URL: http://127.0.0.1:18000
+      AEGIS_PUBLIC_URL: https://127.0.0.1:18000
       AEGIS_OIDC_CLIENT_SECRET: ${AEGIS_OIDC_CLIENT_SECRET:?}
       AEGIS_LAB_PASSWORD: ${AEGIS_LAB_PASSWORD:?}
       AEGIS_LAB_OTP_SECRET: ${AEGIS_LAB_OTP_SECRET:?}
     networks: [identity, core]
-    ports: ["127.0.0.1:18081:8080"]
+    ports: ["127.0.0.1:18081:8443"]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     healthcheck:
@@ -118,6 +181,9 @@ services:
     build: { context: ., dockerfile: control-plane/Dockerfile, target: runtime }
     image: aegis-control-plane:local
     environment:
+      AEGIS_CONTROL_PLANE_CERT: ${AEGIS_CONTROL_PLANE_CERT:?}
+      AEGIS_CONTROL_PLANE_KEY: ${AEGIS_CONTROL_PLANE_KEY:?}
+      AEGIS_CA_CERT: ${AEGIS_CA_CERT:?} # the lab authority, the only one trusted
       AEGIS_APP_URL: postgresql+asyncpg://aegis_app:${AEGIS_APP_PASSWORD:?}@postgres/aegis
       AEGIS_PLATFORM_URL: postgresql+asyncpg://aegis_platform:${AEGIS_PLATFORM_PASSWORD:?}@postgres/aegis
       AEGIS_KEY_PEPPER: ${AEGIS_KEY_PEPPER:?}
@@ -125,19 +191,19 @@ services:
       AEGIS_SCANNER_TOKEN: ${AEGIS_SCANNER_TOKEN:?run scripts/dev.py env}
       AEGIS_BUNDLE_SIGNING_KEY: ${AEGIS_BUNDLE_SIGNING_KEY:?run scripts/dev.py env}
       AEGIS_SESSION_KEY: ${AEGIS_SESSION_KEY:?run scripts/dev.py env}
-      AEGIS_PUBLIC_URL: http://127.0.0.1:18000
-      AEGIS_OIDC_ISSUER: http://127.0.0.1:18081/realms/aegis
-      AEGIS_OIDC_INTERNAL: http://keycloak:8080/realms/aegis
+      AEGIS_PUBLIC_URL: https://127.0.0.1:18000
+      AEGIS_OIDC_ISSUER: https://127.0.0.1:18081/realms/aegis
+      AEGIS_OIDC_INTERNAL: https://keycloak:8443/realms/aegis
       AEGIS_OIDC_CLIENT_SECRET: ${AEGIS_OIDC_CLIENT_SECRET:?}
       AEGIS_BOOTSTRAP_ADMIN: platform-admin@aegis.test
-      AEGIS_GATEWAY_ADMIN_URL: http://gateway:9002
+      AEGIS_GATEWAY_ADMIN_URL: https://gateway:9002
       AEGIS_OPENSEARCH_URL: https://opensearch:9200
       AEGIS_OPENSEARCH_USER: reader # reads events, nothing else
       AEGIS_OPENSEARCH_PASSWORD: ${AEGIS_OPENSEARCH_READER_PASSWORD:?}
-      AEGIS_OPENSEARCH_CA: ${AEGIS_CA_CERT:?}
     networks: [core, scan, search]
     ports: ["127.0.0.1:18000:8000"]
     read_only: true
+    tmpfs: [/tmp] # its certificate, for the web server
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     depends_on:
@@ -150,6 +216,9 @@ services:
     image: aegis-gateway:local
     deploy: { replicas: 2 }
     environment:
+      AEGIS_GATEWAY_CERT: ${AEGIS_GATEWAY_CERT:?} # gRPC to Envoy, admin and metrics: TLS only
+      AEGIS_GATEWAY_KEY: ${AEGIS_GATEWAY_KEY:?}
+      AEGIS_CA_CERT: ${AEGIS_CA_CERT:?} # the lab authority, the only one trusted
       AEGIS_KAFKA_ADDR: kafka:9092
       AEGIS_KAFKA_PASSWORD: ${AEGIS_KAFKA_GATEWAY_PASSWORD:?}
       AEGIS_REDIS_PASSWORD: ${AEGIS_REDIS_PASSWORD:?}
@@ -188,7 +257,17 @@ services:
       KAFKA_LISTENERS: CLIENT://:9092,CONTROLLER://127.0.0.1:9093
       KAFKA_ADVERTISED_LISTENERS: CLIENT://kafka:9092
       KAFKA_CONTROLLER_QUORUM_VOTERS: 1@127.0.0.1:9093
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CLIENT:SASL_PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CLIENT:SASL_SSL,CONTROLLER:PLAINTEXT
+      # Passwords travel inside TLS only. The broker also talks to itself this way.
+      KAFKA_SSL_KEYSTORE_TYPE: PEM
+      KAFKA_SSL_KEYSTORE_LOCATION: /tmp/tls/keystore.pem
+      KAFKA_SSL_TRUSTSTORE_TYPE: PEM
+      KAFKA_SSL_TRUSTSTORE_LOCATION: /tmp/tls/ca.pem
+      KAFKA_SSL_ENABLED_PROTOCOLS: TLSv1.3,TLSv1.2
+      KAFKA_SSL_ENDPOINT_IDENTIFICATION_ALGORITHM: https
+      AEGIS_CA_CERT: ${AEGIS_CA_CERT:?}
+      AEGIS_TLS_CERT: ${AEGIS_KAFKA_CERT:?}
+      AEGIS_TLS_KEY: ${AEGIS_KAFKA_KEY:?}
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
       KAFKA_INTER_BROKER_LISTENER_NAME: CLIENT
       KAFKA_SASL_ENABLED_MECHANISMS: PLAIN
@@ -211,6 +290,14 @@ services:
       KAFKA_LOG_DIRS: /var/lib/kafka/data
       KAFKA_HEAP_OPTS: -Xms384m -Xmx384m
       KAFKA_OPTS: -Djava.awt.headless=true # the image insists on a value
+    entrypoint:
+      - bash
+      - -c
+      - >-
+        umask 077 && mkdir -p /tmp/tls
+        && { printf %s "$$AEGIS_TLS_KEY" | base64 -d; printf %s "$$AEGIS_TLS_CERT" | base64 -d; } > /tmp/tls/keystore.pem
+        && printf %s "$$AEGIS_CA_CERT" | base64 -d > /tmp/tls/ca.pem
+        && unset AEGIS_TLS_KEY && exec /__cacert_entrypoint.sh /etc/kafka/docker/run
     networks: [events, features]
     volumes: [kafka:/var/lib/kafka/data]
     cap_drop: [ALL]
@@ -223,6 +310,7 @@ services:
     image: aegis-gateway:local
     command: [topics]
     environment:
+      AEGIS_CA_CERT: ${AEGIS_CA_CERT:?} # the lab authority, the only one trusted
       AEGIS_KAFKA_ADDR: kafka:9092
       AEGIS_KAFKA_PASSWORD: ${AEGIS_KAFKA_ADMIN_PASSWORD:?}
     networks: [events]
@@ -238,6 +326,9 @@ services:
     image: aegis-gateway:local
     command: [processor]
     environment:
+      AEGIS_WORKERS_CERT: ${AEGIS_WORKERS_CERT:?} # metrics over TLS
+      AEGIS_WORKERS_KEY: ${AEGIS_WORKERS_KEY:?}
+      AEGIS_CA_CERT: ${AEGIS_CA_CERT:?} # the lab authority, the only one trusted
       AEGIS_KAFKA_ADDR: kafka:9092
       AEGIS_KAFKA_PASSWORD: ${AEGIS_KAFKA_PROCESSOR_PASSWORD:?}
       AEGIS_EVENTS_URL: postgres://aegis_ingest:${AEGIS_INGEST_PASSWORD:?}@postgres/aegis
@@ -256,6 +347,9 @@ services:
     image: aegis-gateway:local
     command: [detector]
     environment:
+      AEGIS_WORKERS_CERT: ${AEGIS_WORKERS_CERT:?} # metrics over TLS
+      AEGIS_WORKERS_KEY: ${AEGIS_WORKERS_KEY:?}
+      AEGIS_CA_CERT: ${AEGIS_CA_CERT:?} # the lab authority, the only one trusted
       AEGIS_KAFKA_ADDR: kafka:9092
       AEGIS_KAFKA_PASSWORD: ${AEGIS_KAFKA_DETECTOR_PASSWORD:?}
       AEGIS_REDIS_PASSWORD: ${AEGIS_REDIS_PASSWORD:?}
@@ -276,6 +370,9 @@ services:
     image: aegis-gateway:local
     command: [featurizer]
     environment:
+      AEGIS_WORKERS_CERT: ${AEGIS_WORKERS_CERT:?} # metrics over TLS
+      AEGIS_WORKERS_KEY: ${AEGIS_WORKERS_KEY:?}
+      AEGIS_CA_CERT: ${AEGIS_CA_CERT:?} # the lab authority, the only one trusted
       AEGIS_KAFKA_ADDR: kafka:9092
       AEGIS_KAFKA_PASSWORD: ${AEGIS_KAFKA_FEATURES_PASSWORD:?}
     networks: [events, metrics]
@@ -292,12 +389,14 @@ services:
     image: aegis-gateway:local
     command: [indexer]
     environment:
+      AEGIS_WORKERS_CERT: ${AEGIS_WORKERS_CERT:?} # metrics over TLS
+      AEGIS_WORKERS_KEY: ${AEGIS_WORKERS_KEY:?}
+      AEGIS_CA_CERT: ${AEGIS_CA_CERT:?} # the lab authority, the only one trusted
       AEGIS_KAFKA_ADDR: kafka:9092
       AEGIS_KAFKA_PASSWORD: ${AEGIS_KAFKA_INDEXER_PASSWORD:?}
       AEGIS_OPENSEARCH_URL: https://opensearch:9200
       AEGIS_OPENSEARCH_USER: indexer # writes events-* only
       AEGIS_OPENSEARCH_PASSWORD: ${AEGIS_OPENSEARCH_INDEXER_PASSWORD:?}
-      AEGIS_OPENSEARCH_CA: ${AEGIS_CA_CERT:?}
     networks: [events, search, metrics]
     read_only: true
     cap_drop: [ALL]
@@ -345,6 +444,9 @@ services:
     build: { context: ., dockerfile: ml/Dockerfile, target: worker }
     image: aegis-ml-worker:local
     environment:
+      AEGIS_WORKERS_CERT: ${AEGIS_WORKERS_CERT:?} # metrics over TLS
+      AEGIS_WORKERS_KEY: ${AEGIS_WORKERS_KEY:?}
+      AEGIS_CA_CERT: ${AEGIS_CA_CERT:?} # the lab authority, the only one trusted
       AEGIS_KAFKA_ADDR: kafka:9092
       AEGIS_KAFKA_PASSWORD: ${AEGIS_KAFKA_ML_PASSWORD:?}
       AEGIS_EVENTS_URL: postgres://aegis_ingest:${AEGIS_INGEST_PASSWORD:?}@postgres/aegis
@@ -367,11 +469,12 @@ services:
     build: { context: ./scanner, target: runtime }
     image: aegis-scanner:local
     environment:
-      AEGIS_CONTROL_URL: http://control-plane:8000
+      AEGIS_CA_CERT: ${AEGIS_CA_CERT:?} # the lab authority, the only one trusted
+      AEGIS_CONTROL_URL: https://control-plane:8000
       AEGIS_SCANNER_TOKEN: ${AEGIS_SCANNER_TOKEN:?}
       AEGIS_UPSTREAM_NETWORKS: 10.213.0.0/24
       AEGIS_RESERVED_HOSTS: envoy
-      AEGIS_GATEWAY_URL: http://envoy:8080
+      AEGIS_GATEWAY_URL: https://envoy:8080
       # Where a backend ends up if it calls any address it is given.
       AEGIS_CALLBACK_URL: http://scanner:8099
       AEGIS_ZAP_URL: http://zap:8090
@@ -415,6 +518,7 @@ services:
     image: aegis-gateway:local
     command: [routes]
     environment:
+      AEGIS_CA_CERT: ${AEGIS_CA_CERT:?} # the lab authority, the only one trusted
       AEGIS_GATEWAY_TOKEN: ${AEGIS_GATEWAY_TOKEN:?}
       AEGIS_BUNDLE_PUBLIC_KEY: ${AEGIS_BUNDLE_PUBLIC_KEY:?}
       AEGIS_UPSTREAM_NETWORKS: 10.213.0.0/24
@@ -435,7 +539,22 @@ services:
 
   envoy:
     image: envoyproxy/envoy:v1.40.2@sha256:8de97e654644827d62afdbf7e1d3dc9fee01a8690d410dd1c63a30dc6b6cecbb
+    # Its certificate and the lab authority are written to memory first.
+    entrypoint:
+      - sh
+      - -c
+      - >-
+        umask 077 && printf %s "$$AEGIS_TLS_CERT" | base64 -d > /tls/cert.pem
+        && printf %s "$$AEGIS_TLS_KEY" | base64 -d > /tls/key.pem
+        && printf %s "$$AEGIS_CA_CERT" | base64 -d > /tls/ca.pem && { [ "$$(id -u)" != 0 ] || chown -R 101 /tls; }
+        && unset AEGIS_TLS_KEY && exec /docker-entrypoint.sh "$$@"
+      - envoy
     command: [envoy, -c, /etc/envoy/envoy.yaml, --log-level, warn]
+    environment:
+      AEGIS_CA_CERT: ${AEGIS_CA_CERT:?} # the lab authority, the only one trusted
+      AEGIS_TLS_CERT: ${AEGIS_ENVOY_CERT:?}
+      AEGIS_TLS_KEY: ${AEGIS_ENVOY_KEY:?}
+    tmpfs: [/tls]
     # The only component that clients and backends both touch.
     networks: { edge: {}, core: {}, lab: { ipv4_address: 10.213.0.250 }, outside: {} }
     ports: ["127.0.0.1:18080:8080"]
@@ -482,6 +601,7 @@ services:
     restart: "no"
     networks: [edge, core, lab, outside]
     environment:
+      AEGIS_CA_CERT: ${AEGIS_CA_CERT:?} # the lab authority, the only one trusted
       KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?}
       AEGIS_OIDC_CLIENT_SECRET: ${AEGIS_OIDC_CLIENT_SECRET:?}
       AEGIS_LAB_PASSWORD: ${AEGIS_LAB_PASSWORD:?}
@@ -509,6 +629,7 @@ services:
     image: aegis-control-plane-tests:local
     profiles: [run]
     environment:
+      AEGIS_CA_CERT: ${AEGIS_CA_CERT:?} # the lab authority, the only one trusted
       AEGIS_MIGRATION_URL: postgresql+psycopg://aegis_owner:${AEGIS_OWNER_PASSWORD:?}@postgres/aegis_test
       AEGIS_APP_URL: postgresql+asyncpg://aegis_app:${AEGIS_APP_PASSWORD:?}@postgres/aegis_test
       AEGIS_PLATFORM_URL: postgresql+asyncpg://aegis_platform:${AEGIS_PLATFORM_PASSWORD:?}@postgres/aegis_test
@@ -518,7 +639,7 @@ services:
       AEGIS_SCANNER_TOKEN: test-scanner-test-scanner-test-scanner
       AEGIS_BUNDLE_SIGNING_KEY: "0000000000000000000000000000000000000000000000000000000000000001"
       AEGIS_SESSION_KEY: test-session-test-session-test-session
-      AEGIS_PUBLIC_URL: http://127.0.0.1:18000
+      AEGIS_PUBLIC_URL: https://127.0.0.1:18000
       AEGIS_OIDC_ISSUER: http://idp.test/realms/aegis
       AEGIS_OIDC_INTERNAL: http://idp.test/realms/aegis
       AEGIS_OIDC_CLIENT_SECRET: test-client-test-client-test-client-0
@@ -526,7 +647,6 @@ services:
       AEGIS_OPENSEARCH_URL: https://opensearch:9200
       AEGIS_OPENSEARCH_USER: tester # test-* only
       AEGIS_OPENSEARCH_PASSWORD: ${AEGIS_OPENSEARCH_TEST_PASSWORD:?}
-      AEGIS_OPENSEARCH_CA: ${AEGIS_CA_CERT:?}
       AEGIS_SEARCH_PREFIX: test-events
     networks: [core, search]
     depends_on: { postgres: { condition: service_healthy } }
@@ -536,7 +656,13 @@ services:
     profiles: [run]
     networks: [edge, core, lab]
     volumes: ["./tests/load:/scripts:ro"]
-    entrypoint: [k6, run, --quiet]
+    environment: { AEGIS_CA_CERT: "${AEGIS_CA_CERT:?}" }
+    # k6 trusts what SSL_CERT_FILE names: the lab authority, and nothing else.
+    entrypoint:
+      - sh
+      - -c
+      - printf %s "$$AEGIS_CA_CERT" | base64 -d > /tmp/ca.pem && SSL_CERT_FILE=/tmp/ca.pem exec k6 run --quiet "$$@"
+      - k6
 
   # The dashboard in a real browser: the specification's workflow, hostile
   # strings, low roles and accessibility (tests in e2e/).
@@ -550,6 +676,10 @@ services:
       AEGIS_LAB_PASSWORD: ${AEGIS_LAB_PASSWORD:?}
       AEGIS_LAB_OTP_SECRET: ${AEGIS_LAB_OTP_SECRET:?}
       LIVE: ${LIVE:-}
+      AEGIS_CA_CERT: ${AEGIS_CA_CERT:?} # the lab authority, the only one trusted
+      # Public halves only: the browser accepts exactly these two certificates.
+      AEGIS_CONTROL_PLANE_CERT: ${AEGIS_CONTROL_PLANE_CERT:?}
+      AEGIS_KEYCLOAK_CERT: ${AEGIS_KEYCLOAK_CERT:?}
 
   # Monitoring (G7e). Rules, dashboards and runbooks: docs/operations.md.
   # Stands in for a store on another machine (G7f): backups arrive encrypted,
@@ -628,8 +758,27 @@ services:
 
   prometheus:
     image: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
+    # Scrapes over TLS, trusting the lab authority only, and serves TLS only.
+    entrypoint:
+      - sh
+      - -c
+      - >-
+        umask 077 && printf %s "$$AEGIS_CA_CERT" | base64 -d > /tls/ca.pem
+        && printf %s "$$AEGIS_TLS_CERT" | base64 -d > /tls/cert.pem
+        && printf %s "$$AEGIS_TLS_KEY" | base64 -d > /tls/key.pem
+        && printf 'tls_server_config: { cert_file: /tls/cert.pem, key_file: /tls/key.pem, min_version: TLS12 }\n' > /tls/web.yml
+        && printf 'tls_config: { ca_file: /tls/ca.pem }\n' > /tls/client.yml
+        && unset AEGIS_TLS_KEY
+        && exec /bin/prometheus "$$@"
+      - prometheus
+    environment:
+      AEGIS_CA_CERT: ${AEGIS_CA_CERT:?}
+      AEGIS_TLS_CERT: ${AEGIS_MONITORING_CERT:?}
+      AEGIS_TLS_KEY: ${AEGIS_MONITORING_KEY:?}
+    tmpfs: [/tls]
     command:
       - --config.file=/etc/prometheus/prometheus.yml
+      - --web.config.file=/tls/web.yml
       - --storage.tsdb.path=/prometheus
       - --storage.tsdb.retention.time=7d
     volumes: [./observability/prometheus:/etc/prometheus:ro, prometheus:/prometheus]
@@ -639,21 +788,38 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     mem_limit: 512m
-    healthcheck: { test: [CMD, wget, -qO-, "http://127.0.0.1:9090/-/ready"], interval: 5s, timeout: 3s, retries: 30 }
+    healthcheck: { test: [CMD, promtool, check, ready, --url=https://127.0.0.1:9090, --http.config.file=/tls/client.yml], interval: 5s, timeout: 3s, retries: 30 }
     restart: unless-stopped
 
   alertmanager:
     image: prom/alertmanager:v0.35.1@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36
-    command: [--config.file=/etc/alertmanager/alertmanager.yml, --storage.path=/alertmanager]
+    # TLS only; one instance, so no cluster port.
+    entrypoint:
+      - sh
+      - -c
+      - >-
+        umask 077 && printf %s "$$AEGIS_CA_CERT" | base64 -d > /tls/ca.pem
+        && printf %s "$$AEGIS_TLS_CERT" | base64 -d > /tls/cert.pem
+        && printf %s "$$AEGIS_TLS_KEY" | base64 -d > /tls/key.pem
+        && printf 'tls_server_config: { cert_file: /tls/cert.pem, key_file: /tls/key.pem, min_version: TLS12 }\n' > /tls/web.yml
+        && printf 'tls_config: { ca_file: /tls/ca.pem }\n' > /tls/client.yml
+        && unset AEGIS_TLS_KEY
+        && exec /bin/alertmanager "$$@"
+      - alertmanager
+    command: [--config.file=/etc/alertmanager/alertmanager.yml, --storage.path=/alertmanager, --web.config.file=/tls/web.yml, --cluster.listen-address=]
+    environment:
+      AEGIS_CA_CERT: ${AEGIS_CA_CERT:?}
+      AEGIS_TLS_CERT: ${AEGIS_MONITORING_CERT:?}
+      AEGIS_TLS_KEY: ${AEGIS_MONITORING_KEY:?}
     volumes: [./observability/alertmanager:/etc/alertmanager:ro]
-    tmpfs: [/alertmanager]
+    tmpfs: [/alertmanager, /tls]
     networks: [obs]
     ports: ["127.0.0.1:18093:9093"]
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     mem_limit: 128m
-    healthcheck: { test: [CMD, wget, -qO-, "http://127.0.0.1:9093/-/ready"], interval: 5s, timeout: 3s, retries: 30 }
+    healthcheck: { test: [CMD, amtool, config, show, --alertmanager.url=https://127.0.0.1:9093, --http.config.file=/tls/client.yml], interval: 5s, timeout: 3s, retries: 30 }
     restart: unless-stopped
 
   grafana:
@@ -671,6 +837,26 @@ services:
       GF_NEWS_NEWS_FEED_ENABLED: "false"
       GF_PLUGINS_PREINSTALL_DISABLED: "true"
       GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/overview.json
+      # TLS only, to the browser and to Prometheus and Alertmanager.
+      GF_SERVER_PROTOCOL: https
+      GF_SERVER_CERT_FILE: /tls/cert.pem
+      GF_SERVER_CERT_KEY: /tls/key.pem
+      GF_SERVER_MIN_TLS_VERSION: TLS1.2
+      AEGIS_CA_CERT: ${AEGIS_CA_CERT:?}
+      AEGIS_TLS_CERT: ${AEGIS_MONITORING_CERT:?}
+      AEGIS_TLS_KEY: ${AEGIS_MONITORING_KEY:?}
+    entrypoint:
+      - sh
+      - -c
+      - >-
+        umask 077 && printf %s "$$AEGIS_CA_CERT" | base64 -d > /tls/ca.pem
+        && printf %s "$$AEGIS_TLS_CERT" | base64 -d > /tls/cert.pem
+        && printf %s "$$AEGIS_TLS_KEY" | base64 -d > /tls/key.pem
+        && printf 'tls_server_config: { cert_file: /tls/cert.pem, key_file: /tls/key.pem, min_version: TLS12 }\n' > /tls/web.yml
+        && printf 'tls_config: { ca_file: /tls/ca.pem }\n' > /tls/client.yml
+        && unset AEGIS_TLS_KEY
+        && exec /run.sh "$$@"
+      - grafana
     volumes:
       - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./observability/grafana/dashboards:/etc/grafana/dashboards:ro
@@ -678,11 +864,11 @@ services:
     networks: [obs]
     ports: ["127.0.0.1:18300:3000"]
     read_only: true
-    tmpfs: [/tmp]
+    tmpfs: [/tmp, /tls]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     mem_limit: 384m
-    healthcheck: { test: [CMD, wget, -qO-, "http://127.0.0.1:3000/api/health"], interval: 5s, timeout: 3s, retries: 40 }
+    healthcheck: { test: [CMD, curl, -fs, --cacert, /tls/ca.pem, "https://127.0.0.1:3000/api/health"], interval: 5s, timeout: 3s, retries: 40 }
     depends_on:
       prometheus: { condition: service_healthy }
     restart: unless-stopped

@@ -2,13 +2,12 @@
 and carries the tenant filter as its first clause; a query without it is not
 sent. Users never write query language (ADR 0020)."""
 
-import base64
-import ssl
 from uuid import UUID
 
 import httpx
 from fastapi import HTTPException
 
+from app import tls
 from app.config import settings
 
 ALLOWED_KEYS = {"query", "size", "sort", "search_after", "aggs", "track_total_hits", "_source"}
@@ -46,13 +45,9 @@ def check(tenant: UUID, body: dict) -> None:
 
 
 def client(timeout: float) -> httpx.AsyncClient:
-    """OpenSearch as the control plane's own user, trusting only the lab authority when one is set."""
-    verify: ssl.SSLContext | bool = True
-    if settings.opensearch_ca:
-        verify = ssl.create_default_context(cadata=base64.b64decode(settings.opensearch_ca).decode())
-        verify.minimum_version = ssl.TLSVersion.TLSv1_2
+    """OpenSearch as the control plane's own user, trusting only the lab authority."""
     auth = (settings.opensearch_user, settings.opensearch_password) if settings.opensearch_user else None
-    return httpx.AsyncClient(timeout=timeout, verify=verify, auth=auth)
+    return httpx.AsyncClient(timeout=timeout, verify=tls.context(), auth=auth)
 
 
 async def search(tenant: UUID, body: dict) -> dict:

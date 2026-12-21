@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/labtls/labtest"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/ratelimit"
 )
 
@@ -23,8 +24,7 @@ func store(t *testing.T) *Store {
 	if addr == "" {
 		t.Skip("TEST_REDIS_ADDR is not set")
 	}
-	c := redis.NewClient(&redis.Options{Addr: addr, Password: os.Getenv("TEST_REDIS_PASSWORD")})
-	t.Cleanup(func() { _ = c.Close() })
+	c := labtest.Redis(t, addr, os.Getenv("TEST_REDIS_PASSWORD"))
 	return NewStore(c)
 }
 

@@ -25,5 +25,6 @@ CMD ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider"]
 FROM base AS runtime
 USER 65532:65532
 EXPOSE 8000
-HEALTHCHECK --interval=2s --timeout=3s --retries=30 CMD ["python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/healthz', timeout=2)"]
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-server-header"]
+HEALTHCHECK --interval=2s --timeout=3s --retries=30 CMD ["python", "-m", "app.serve", "healthcheck"]
+# TLS only (app/serve.py).
+CMD ["python", "-m", "app.serve"]

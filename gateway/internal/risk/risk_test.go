@@ -7,7 +7,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/redis/go-redis/v9"
+
+	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/labtls/labtest"
 )
 
 func TestDecay(t *testing.T) {
@@ -23,8 +24,7 @@ func TestStore(t *testing.T) {
 	if addr == "" {
 		t.Skip("TEST_REDIS_ADDR is not set")
 	}
-	rdb := redis.NewClient(&redis.Options{Addr: addr, Password: os.Getenv("TEST_REDIS_PASSWORD")})
-	defer rdb.Close()
+	rdb := labtest.Redis(t, addr, os.Getenv("TEST_REDIS_PASSWORD"))
 	s, ctx, now := NewStore(rdb), context.Background(), time.Now()
 	me := Entity{uuid.NewString(), "user", "eve"}
 	read := func(e Entity) Score {

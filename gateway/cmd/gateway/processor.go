@@ -18,6 +18,7 @@ import (
 
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/detect"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/features"
+	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/labtls"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/pipeline"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/risk"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/search"
@@ -27,7 +28,16 @@ import (
 func runProcessor() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	pool, err := pgxpool.New(ctx, os.Getenv("AEGIS_EVENTS_URL")) // connects lazily
+	secure, err := labtls.ClientFromEnv()
+	if err != nil {
+		return fmt.Errorf("database: %w", err)
+	}
+	config, err := pgxpool.ParseConfig(os.Getenv("AEGIS_EVENTS_URL"))
+	if err != nil {
+		return err
+	}
+	labtls.Postgres(&config.ConnConfig.Config, secure)
+	pool, err := pgxpool.NewWithConfig(ctx, config) // connects lazily
 	if err != nil {
 		return err
 	}
@@ -44,10 +54,17 @@ func runProcessor() error {
 func runDetector() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	rdb := redisFromEnv()
+	secure, err := labtls.ClientFromEnv()
+	if err != nil {
+		return fmt.Errorf("database: %w", err)
+	}
+	rdb, err := redisFromEnv()
+	if err != nil {
+		return err
+	}
 	defer rdb.Close()
 	return serve(ctx, "detector", &detect.Detector{
-		Database: os.Getenv("AEGIS_EVENTS_URL"), Topic: pipeline.Standard.Raw, Scores: risk.NewStore(rdb),
+		Database: os.Getenv("AEGIS_EVENTS_URL"), TLS: secure, Topic: pipeline.Standard.Raw, Scores: risk.NewStore(rdb),
 		Connect: func(opts ...kgo.Opt) (*kgo.Client, error) { return pipeline.Connect("detector", opts...) },
 	})
 }
@@ -70,9 +87,9 @@ func runIndexer() error {
 	if url == "" {
 		return errors.New("AEGIS_OPENSEARCH_URL is required")
 	}
-	ca, err := base64.StdEncoding.DecodeString(os.Getenv("AEGIS_OPENSEARCH_CA"))
+	ca, err := base64.StdEncoding.DecodeString(os.Getenv("AEGIS_CA_CERT"))
 	if err != nil {
-		return fmt.Errorf("AEGIS_OPENSEARCH_CA: %w", err)
+		return fmt.Errorf("AEGIS_CA_CERT: %w", err)
 	}
 	return serve(ctx, "indexer", &search.Indexer{
 		Connect: func(opts ...kgo.Opt) (*kgo.Client, error) { return pipeline.Connect("indexer", opts...) },
@@ -94,9 +111,13 @@ func serve(ctx context.Context, name string, w worker) error {
 			out.WriteHeader(http.StatusServiceUnavailable)
 		}
 	})
-	server := &http.Server{Addr: processorAddr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	served, err := labtls.ServerFromEnv("WORKERS")
+	if err != nil {
+		return err
+	}
+	server := &http.Server{Addr: processorAddr, Handler: mux, ReadHeaderTimeout: 5 * time.Second, TLSConfig: served}
 	failed := make(chan error, 1)
-	go func() { failed <- server.ListenAndServe() }()
+	go func() { failed <- server.ListenAndServeTLS("", "") }()
 	slog.Info(name + " started")
 	done := make(chan struct{})
 	go func() { w.Run(ctx); close(done) }()

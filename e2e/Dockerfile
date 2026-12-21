@@ -7,4 +7,6 @@ COPY playwright.config.ts tsconfig.json ./
 COPY tests tests
 RUN chown -R pwuser /e2e
 USER pwuser
-ENTRYPOINT ["npx", "playwright", "test"]
+# Requests from the tests themselves trust the lab authority (NODE_EXTRA_CA_CERTS);
+# the browser accepts the two certificates named in playwright.config.ts.
+ENTRYPOINT ["sh", "-c", "printf %s \"$AEGIS_CA_CERT\" | base64 -d > /tmp/ca.pem && NODE_EXTRA_CA_CERTS=/tmp/ca.pem exec npx playwright test \"$@\"", "playwright"]

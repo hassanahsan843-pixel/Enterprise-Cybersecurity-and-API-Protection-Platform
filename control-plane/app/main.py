@@ -28,6 +28,7 @@ from app.api import (
     upstreams,
 )
 from app.db import dispose, platform_tx
+from app.security import SECURE
 
 log = logging.getLogger("aegis")
 
@@ -62,6 +63,9 @@ async def headers(request: Request, call_next):
     reply.headers["X-Content-Type-Options"] = "nosniff"
     reply.headers["X-Frame-Options"] = "DENY"
     reply.headers["Referrer-Policy"] = "no-referrer"  # login addresses carry codes
+    if SECURE:
+        # Browsers come back over HTTPS only, for a year.
+        reply.headers["Strict-Transport-Security"] = "max-age=31536000"
     return reply
 
 

@@ -5,7 +5,7 @@ import net from "node:net";
 // browser to those addresses, so they must work in here too.
 const ROUTES: [number, string, number][] = [
   [18000, "control-plane", 8000],
-  [18081, "keycloak", 8080],
+  [18081, "keycloak", 8443],
 ];
 
 export default async function proxy() {

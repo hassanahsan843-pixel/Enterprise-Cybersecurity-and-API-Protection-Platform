@@ -18,6 +18,6 @@ Gateways wrote events straight into PostgreSQL. A long database outage lost them
 
 - A gateway that is killed, not stopped, can lose the events of its last few seconds during an outage.
 - If the database refuses nothing but is down, the processor waits. Kafka keeps events for 7 days, or 1 GB per partition.
-- One Kafka server, without TLS, is enough for the lab. Production needs three and TLS (G7).
+- One Kafka server is enough for the lab; production needs three. TLS was added after G7 ([ADR 0023](0023-tls-everywhere.md)).
 - Events about allowed requests are still stored in PostgreSQL, because the dry run and the event list need them. They move to OpenSearch in G6.
 - The plan's separate raw archive is not built. Kafka's 7 days cover replay until then.

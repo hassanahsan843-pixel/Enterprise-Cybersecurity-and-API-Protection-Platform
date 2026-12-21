@@ -70,7 +70,7 @@ Where a `waf` policy applies, the OWASP Core Rule Set examines allowed requests 
 
 Operators log in through Keycloak with a password and a one-time code. Our own database decides their role and tenant ([ADR 0007](adr/0007-operator-login.md)). Keycloak has its own database on its own network.
 
-They work in the dashboard, which the control plane serves at its own address, `http://127.0.0.1:18000/` in the lab ([ADR 0019](adr/0019-dashboard.md)). The page may run only its own scripts and talk only to its own origin. Live traffic arrives as a server-sent event stream: exact counts from the database each second, and a sample of the newest events, shared by everyone watching a tenant.
+They work in the dashboard, which the control plane serves at its own address, `https://127.0.0.1:18000/` in the lab ([ADR 0019](adr/0019-dashboard.md)). The page may run only its own scripts and talk only to its own origin. Live traffic arrives as a server-sent event stream: exact counts from the database each second, and a sample of the newest events, shared by everyone watching a tenant.
 
 Events are also copied into OpenSearch by `gateway indexer`, for search over 30 days ([ADR 0020](adr/0020-search-and-incidents.md)). Only the control plane queries it, adding the caller's tenant to every query. Incidents keep their evidence in a hash chain. A response, such as blocking an address or revoking access, needs a second administrator's approval. It then reaches gateways through the signed bundle, like any policy.
 
@@ -191,14 +191,14 @@ The control plane checks a policy against the imported specifications before act
 
 ## Known limits
 
-- Traffic inside the platform is plain HTTP. TLS comes in G7.
+- Every connection of the platform uses TLS from one lab authority ([ADR 0023](adr/0023-tls-everywhere.md)), except Envoy to the tenants' backends, Keycloak's management port and ZAP's API. Browsers outside the tests do not trust the lab authority.
 - A backend is protected from direct calls only if it checks the assertion, as the secured bank does. The assertion does not cover the body.
 - "Two people" means two accounts. The platform administrator must make sure they belong to different people.
 - The lab's operators share one password and one-time code secret. They are fictional; never reuse this setup.
 - Keycloak's administration pages are reachable on the developer's machine. They must not be in production.
 - Someone who controls the database owner account can rewrite the whole audit chain. Detecting that needs a copy kept elsewhere (G6).
 - Replies are inspected only on routes with a `response` policy or a reply rule, and only as uncompressed JSON up to 128 KB. Larger or other replies on those routes are refused.
-- When a server's address is reused, requests can reach the wrong backend for a few seconds. Backends that check the assertion refuse them. TLS with verified names closes this in G7.
+- When a server's address is reused, requests can reach the wrong backend for a few seconds. Backends that check the assertion refuse them. TLS to backends with verified names would close this; it is not built (ADR 0023).
 - A dry run covers at most the latest 5,000 requests, and cannot repeat decisions that depend on a token or body.
 - Only OpenAPI 3.0 and JSON bodies up to 64 KB. Schemas using `allOf`, `anyOf` or `oneOf` keep undeclared fields unless they say `additionalProperties: false`.
 - Outbound HTTPS is controlled by name and port only. Backends on one network can reach each other.

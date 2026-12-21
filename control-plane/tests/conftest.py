@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 import httpx
 import jwt
 import pytest
-from app import db, oidc, security
+from app import db, oidc, security, tls
 from app.config import settings
 from app.main import app
 from app.tables import members, sessions
@@ -117,6 +117,8 @@ async def reviewer(tenant):
 
 @pytest.fixture
 async def ingest():
-    engine = create_async_engine(os.environ["TEST_INGEST_URL"], poolclass=NullPool)
+    engine = create_async_engine(
+        os.environ["TEST_INGEST_URL"], poolclass=NullPool, connect_args={"ssl": tls.context()}
+    )
     yield engine
     await engine.dispose()

@@ -9,13 +9,13 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kgo"
 
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/events"
+	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/labtls/labtest"
 )
 
 func event() events.Event {
@@ -80,7 +80,7 @@ func broker(t *testing.T, user string, opts ...kgo.Opt) *kgo.Client {
 	if address == "" {
 		t.Skip("TEST_KAFKA_ADDR is not set")
 	}
-	c, err := Dial(address, user, os.Getenv("TEST_KAFKA_"+strings.ToUpper(user)), opts...)
+	c, err := Dial(address, user, os.Getenv("TEST_KAFKA_"+strings.ToUpper(user)), labtest.TLS(t), opts...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +129,7 @@ func TestRights(t *testing.T) {
 		t.Error("the gateway deleted a topic")
 	}
 	for user, password := range map[string]string{"gateway": "wrong", "nobody": ""} {
-		c, err := Dial(os.Getenv("TEST_KAFKA_ADDR"), user, password)
+		c, err := Dial(os.Getenv("TEST_KAFKA_ADDR"), user, password, labtest.TLS(t))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -144,11 +144,7 @@ func TestPipeline(t *testing.T) {
 	topics := prepared(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	pool, err := pgxpool.New(ctx, os.Getenv("TEST_EVENTS_URL"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
+	pool := labtest.Pool(t, ctx, os.Getenv("TEST_EVENTS_URL"))
 
 	sender := Sender{Client: broker(t, "gateway"), Topic: topics.Raw}
 	twice, foreign := event(), event()

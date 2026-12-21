@@ -11,6 +11,7 @@ import httpx
 from fastapi import HTTPException
 from sqlalchemy import select
 
+from app import tls
 from app.bundle import tenant_entry
 from app.config import settings
 from app.tables import events, tenants
@@ -58,7 +59,7 @@ async def compare(c, tenant_id, policy_id, version, hours: int) -> dict:
 async def ask_gateway(body: dict) -> dict:
     headers = {"Authorization": f"Bearer {settings.gateway_token}"}
     try:
-        async with httpx.AsyncClient(timeout=15) as client:
+        async with httpx.AsyncClient(timeout=15, verify=tls.context()) as client:
             url = f"{settings.gateway_admin_url}/replay"
             reply = await client.post(url, content=json.dumps(body), headers=headers)
     except httpx.HTTPError:

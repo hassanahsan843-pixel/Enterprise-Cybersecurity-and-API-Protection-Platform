@@ -17,6 +17,7 @@ import (
 	"github.com/twmb/franz-go/pkg/kgo"
 
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/events"
+	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/labtls/labtest"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/pipeline"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/risk"
 )
@@ -35,7 +36,7 @@ type lab struct {
 
 func dial(t *testing.T, user string, opts ...kgo.Opt) (*kgo.Client, error) {
 	t.Helper()
-	return pipeline.Dial(os.Getenv("TEST_KAFKA_ADDR"), user, os.Getenv("TEST_KAFKA_"+strings.ToUpper(user)), opts...)
+	return pipeline.Dial(os.Getenv("TEST_KAFKA_ADDR"), user, os.Getenv("TEST_KAFKA_"+strings.ToUpper(user)), labtest.TLS(t), opts...)
 }
 
 func newLab(t *testing.T) *lab {
@@ -63,10 +64,7 @@ func newLab(t *testing.T) *lab {
 		t.Fatal(err)
 	}
 	l.topicID = details[id].ID.String()
-	if l.db, err = pgx.Connect(ctx, os.Getenv("TEST_EVENTS_URL")); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = l.db.Close(context.Background()) })
+	l.db = labtest.Postgres(t, ctx, os.Getenv("TEST_EVENTS_URL"))
 	gateway, err := dial(t, "gateway")
 	if err != nil {
 		t.Fatal(err)
@@ -83,7 +81,7 @@ func newLab(t *testing.T) *lab {
 // start runs a detector until the returned function is called.
 func (l *lab) start() (stop func()) {
 	l.t.Helper()
-	d := &Detector{Database: os.Getenv("TEST_EVENTS_URL"), Topic: l.topic, Connect: func(o ...kgo.Opt) (*kgo.Client, error) { return dial(l.t, "detector", o...) }}
+	d := &Detector{Database: os.Getenv("TEST_EVENTS_URL"), TLS: labtest.TLS(l.t), Topic: l.topic, Connect: func(o ...kgo.Opt) (*kgo.Client, error) { return dial(l.t, "detector", o...) }}
 	if l.scores != nil {
 		d.Scores = l.scores
 	}
@@ -417,11 +415,7 @@ func TestModelSignals(t *testing.T) {
 		t.Skip("TEST_PLATFORM_URL is not set")
 	}
 	ctx := context.Background()
-	platform, err := pgx.Connect(ctx, os.Getenv("TEST_PLATFORM_URL"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = platform.Close(context.Background()) })
+	platform := labtest.Postgres(t, ctx, os.Getenv("TEST_PLATFORM_URL"))
 	register := func(name, state string) string {
 		var id string
 		content := []byte(name + uuid.NewString())

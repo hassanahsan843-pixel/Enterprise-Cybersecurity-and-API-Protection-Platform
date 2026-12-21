@@ -10,6 +10,14 @@ spec:
   instances: {{ .Values.postgres.instances }}
   imageName: {{ include "aegis.image" (dict "root" . "name" "postgres") }}
   enableSuperuserAccess: false
+  # The lab authority's certificate (dev.py kube-deploy writes the Secrets), so
+  # clients check it as in Compose; and no connection from the network without TLS.
+  certificates:
+    serverTLSSecret: postgres-server-tls
+    serverCASecret: lab-ca
+  postgresql:
+    pg_hba:
+      - hostnossl all all all reject
   storage: { size: {{ .Values.postgres.storage }} }
   inheritedMetadata:
     labels: { net.aegis.io/core: "true", net.aegis.io/scoring: "true" }
@@ -47,6 +55,14 @@ spec:
   instances: 1
   imageName: {{ include "aegis.image" (dict "root" . "name" "postgres") }}
   enableSuperuserAccess: false
+  # The lab authority's certificate (dev.py kube-deploy writes the Secrets), so
+  # clients check it as in Compose; and no connection from the network without TLS.
+  certificates:
+    serverTLSSecret: identity-db-server-tls
+    serverCASecret: lab-ca
+  postgresql:
+    pg_hba:
+      - hostnossl all all all reject
   storage: { size: {{ .Values.postgres.identityStorage }} }
   inheritedMetadata:
     labels: { net.aegis.io/identity: "true" }

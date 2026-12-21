@@ -38,27 +38,34 @@ STATEFUL = {"kafka", "opensearch"}
 BACKENDS = {"bank-a-customer", "bank-a-admin", "bank-b-customer", "bank-b-admin"}
 
 PORTS = {
-    "control-plane": {"http": 8000}, "keycloak": {"http": 8080, "management": 9000}, "kafka": {"client": 9092},
+    "control-plane": {"https": 8000}, "keycloak": {"https": 8443, "management": 9000}, "kafka": {"client": 9092},
     "opensearch": {"http": 9200}, "redis": {"redis": 6379}, "issuer": {"http": 8000}, "scanner": {"callback": 8099},
     "processor": {"metrics": 9003}, "detector": {"metrics": 9003}, "featurizer": {"metrics": 9003}, "indexer": {"metrics": 9003},
     **{b: {"http": 8000} for b in BACKENDS},
-    "envoy": {"http": 8080, "proxy": 3128}, "gateway": {"grpc": 9000, "admin": 9002},
+    "envoy": {"https": 8080, "proxy": 3128}, "gateway": {"grpc": 9000, "admin": 9002},
 }  # fmt: skip
 # Health checks that live in the images (Compose's config does not show those),
-# or that Kubernetes can ask more cheaply than by running a program.
+# or that Kubernetes can ask more cheaply than by running a program. The kubelet's
+# own gRPC and HTTP probes cannot check the lab authority's certificates, so the
+# gateway and the control plane are asked by their own TLS health checks.
 PROBES = {
-    "gateway": {"grpc": 9000}, "envoy": {"tcp": 8080}, "control-plane": {"http": "/healthz", "port": 8000},
+    "gateway": {"exec": ["/gateway", "healthcheck"]}, "envoy": {"tcp": 8080},
+    "control-plane": {"exec": ["python", "-m", "app.serve", "healthcheck"]},
     "scanner": {"exec": ["python", "-m", "scanner.healthcheck"]},
 }  # fmt: skip
 # Services the edge pod answers as, under the names Compose gives them.
-EDGE_SERVICES = {"envoy": {"http": 8080}, "gateway": {"grpc": 9000, "admin": 9002}, "egress": {"proxy": 3128}}
+EDGE_SERVICES = {
+    "envoy": {"https": 8080},
+    "gateway": {"grpc": 9000, "admin": 9002},
+    "egress": {"proxy": 3128},
+}
 
 USERS = {
     "aegis-gateway": 65532, "aegis-control-plane": 65532, "aegis-lab": 65532, "aegis-ml-worker": 65532,
     "aegis-scanner": 65532, "aegis-keycloak": 1000, "aegis-opensearch": 1000, "kafka": 1000, "redis": 999, "envoy": 101,
 }  # fmt: skip
 # Read-only root file systems as in Compose, and for these too, which work with one.
-READ_ONLY_TOO = {"envoy", "migrate"}
+READ_ONLY_TOO = {"envoy"}
 RESOURCES = {
     "opensearch": ("500m", "1536Mi"), "keycloak": ("250m", "1Gi"), "kafka": ("250m", "768Mi"),
     "ml-worker": ("100m", "512Mi"), "control-plane": ("100m", "384Mi"),
