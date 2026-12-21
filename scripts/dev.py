@@ -79,6 +79,11 @@ def lint() -> None:
         container(
             GO, "sh", "-c", f'cd "{where}" && test -z "$(gofmt -l . | tee /dev/stderr)" && go vet ./...'
         )
+    # The chart's service values and Envoy copy are written from compose.yaml: never stale.
+    run("uv", "run", "-q", "--no-project", "--with", "pyyaml", "deploy/kube_values.py", "--check")
+    run("docker", "build", "-q", "-t", "aegis-tools:local", "deploy/tools")
+    container("aegis-tools:local", "helm", "lint", "--strict", "deploy/helm/aegis",
+              "-f", "deploy/helm/aegis/values-services.yaml", *placeholder_images())  # fmt: skip
 
 
 def secrets() -> None:
@@ -125,10 +130,25 @@ def sast() -> None:
     container(SEMGREP, "semgrep", "scan", "--error", "--metrics=off", "--quiet", *flags, ".")
 
 
+def placeholder_images() -> list[str]:
+    """--set-string flags that give every image of the chart a well-formed digest, for lint and scans."""
+    keys = json.loads(subprocess.run(["uv", "run", "-q", "--no-project", "--with", "pyyaml", "deploy/kube_values.py",
+                                      "--images"], cwd=ROOT, check=True, capture_output=True, text=True).stdout)  # fmt: skip
+    digest = "@sha256:" + "0" * 64
+    return [f for k in [*keys, "postgres"] for f in ("--set-string", f"images.{k}={PULL}/aegis/{k}{digest}")]
+
+
 def deps() -> None:
     container(
         TRIVY, "fs", "--scanners", "vuln,misconfig", "--severity", "HIGH,CRITICAL", "--exit-code", "1",
         "--skip-dirs", "**/.venv", "--quiet", ".",
+    )  # fmt: skip
+    # The chart renders only with images given, so the scan above skips it.
+    sets = ",".join(placeholder_images()[1::2])
+    container(
+        TRIVY, "config", "--severity", "HIGH,CRITICAL", "--exit-code", "1", "--quiet",
+        "--ignorefile", "deploy/helm/aegis/.trivyignore.yaml",
+        "--helm-values", "deploy/helm/aegis/values-services.yaml", "--helm-set-string", sets, "deploy/helm/aegis",
     )  # fmt: skip
 
 
@@ -570,6 +590,302 @@ def restore_drill() -> None:
     print("PASS  restored within both targets, chains intact", flush=True)
 
 
+# Kubernetes staging (G7d): a kind cluster driven entirely from the tools image.
+KIND_NODE = "kindest/node:v1.34.0@sha256:7416a61b42b1662ca6ca89f02028ac133a309a2a30ba309614e8ec94d976dc5a"
+REGISTRY_IMAGE = "registry@sha256:5899cc96578f6bebce9d7cf8a910ced5f15b42ca5914544d2552ba8e89cfb92a"
+# One registry, two names: the host pushes to localhost:18500, the cluster and the
+# tools container pull from aegis-registry:5000. Digests are the same under both.
+PUSH, PULL = "localhost:18500", "aegis-registry:5000"
+CNPG_CHART = "0.30.0"
+METRICS_CHART = "3.14.0"
+# Images the cluster runs that Compose does not.
+EXTRA_IMAGES = {
+    "postgres": "ghcr.io/cloudnative-pg/postgresql:18.7-standard-trixie@sha256:4c7059a6c3e560e40347075e8a929c6a62aa3ca87daa0b7d53129f90212de6d5",
+    "cloudnative-pg": "ghcr.io/cloudnative-pg/cloudnative-pg:1.31.0@sha256:6ed63fb1eabc68487e1abdc5ca70973ccb8caced885f887a8953f0260ca9293e",
+}  # fmt: skip
+OUT = ROOT / "deploy" / "out"
+HELM_REPOS = "helm repo add cnpg https://cloudnative-pg.github.io/charts >/dev/null && " \
+    "helm repo add metrics-server https://kubernetes-sigs.github.io/metrics-server/ >/dev/null && " \
+    "helm repo update >/dev/null"  # fmt: skip
+
+
+def tools(*cmd: str, check: bool = True, capture: bool = False, stdin: str | None = None) -> str:
+    """Run a command in the pinned tools image, next to the cluster."""
+    full = ["docker", "run", "--rm", "-i", "--network", "kind", "-v", "/var/run/docker.sock:/var/run/docker.sock",
+            "-v", "aegis-tools-home:/home/tools", "-v", f"{ROOT}:/work", "-w", "/work",
+            "-e", "COSIGN_PASSWORD", "-e", "SYFT_REGISTRY_INSECURE_USE_HTTP=true", "aegis-tools:local", *cmd]  # fmt: skip
+    print("+", " ".join(cmd), flush=True)
+    done = subprocess.run(full, cwd=ROOT, check=False, capture_output=capture, text=True, input=stdin)
+    if check and done.returncode:
+        sys.exit(f"{cmd[0]} failed: {done.stderr if capture else ''}")
+    return done.stdout if capture else ""
+
+
+def kubectl(*args: str, capture: bool = False, check: bool = True, stdin: str | None = None) -> str:
+    return tools("kubectl", *args, capture=capture, check=check, stdin=stdin)
+
+
+def dotenv() -> dict[str, str]:
+    env()
+    return dict(re.findall(r"^(\w+)=(.+)$", (ROOT / ".env").read_text(encoding="utf-8"), re.MULTILINE))
+
+
+def kube_up() -> None:
+    """An empty staging cluster: three nodes, a local registry, the database operator and metrics."""
+    run("docker", "build", "-q", "-t", "aegis-tools:local", "deploy/tools")
+    run("docker", "network", "create", "kind", check=False)
+    if subprocess.run(["docker", "inspect", "aegis-registry"], check=False, capture_output=True).returncode:
+        run("docker", "run", "-d", "--restart=unless-stopped", "--name", "aegis-registry", "--network", "kind",
+            "-p", "127.0.0.1:18500:5000", REGISTRY_IMAGE)  # fmt: skip
+    if "aegis" not in tools("kind", "get", "clusters", capture=True).split():
+        tools(
+            "kind",
+            "create",
+            "cluster",
+            "--config",
+            "deploy/kind/cluster.yaml",
+            "--image",
+            KIND_NODE,
+            "--wait",
+            "120s",
+        )
+    tools("sh", "-c", "mkdir -p ~/.kube && kind get kubeconfig --name aegis --internal > ~/.kube/config")
+    # The registry speaks plain HTTP on the cluster's own network.
+    hosts = f'[host."http://{PULL}"]\\n  capabilities = ["pull", "resolve"]\\n'
+    for node in tools("kind", "get", "nodes", "--name", "aegis", capture=True).split():
+        run("docker", "exec", node, "sh", "-c",
+            f"mkdir -p /etc/containerd/certs.d/{PULL} && printf '{hosts}' > /etc/containerd/certs.d/{PULL}/hosts.toml")  # fmt: skip
+    kubectl(
+        "taint", "nodes", "-l", "aegis.io/pool=backends", "aegis.io/pool=backends:NoSchedule", "--overwrite"
+    )
+    # The operator's image is injected into database pods, so it too comes by digest.
+    operator = push("cloudnative-pg", EXTRA_IMAGES["cloudnative-pg"])
+    named, digest = operator.split("@")
+    repository = named.rsplit(":", 1)[0]
+    tools("sh", "-c", f"{HELM_REPOS} && "
+          f"helm upgrade --install cnpg cnpg/cloudnative-pg --version {CNPG_CHART} -n cnpg-system --create-namespace "
+          f"--set image.repository={repository} --set image.tag={digest_tag(EXTRA_IMAGES['cloudnative-pg'])}@{digest} --wait && "
+          f"helm upgrade --install metrics-server metrics-server/metrics-server --version {METRICS_CHART} -n kube-system "
+          "--set 'args={--kubelet-insecure-tls}' --wait")  # fmt: skip
+    kubectl("get", "nodes", "-o", "wide")
+
+
+def kube_down() -> None:
+    """Delete the staging cluster and its registry."""
+    tools("kind", "delete", "cluster", "--name", "aegis", check=False)
+    run("docker", "rm", "-f", "aegis-registry", check=False)
+
+
+def digest_tag(source: str) -> str:
+    name = source.split("@")[0]
+    return name.rsplit(":", 1)[1] if ":" in name.rsplit("/", 1)[-1] else "latest"
+
+
+def push(key: str, source: str) -> str:
+    """Copy an image into the staging registry; returns its reference there, by digest."""
+    if (
+        "@" in source
+        and subprocess.run(
+            ["docker", "image", "inspect", source], check=False, capture_output=True
+        ).returncode
+    ):
+        run("docker", "pull", "-q", source)
+    tag = digest_tag(source)
+    if tag == "local":
+        commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, check=True,
+                                capture_output=True, text=True).stdout.strip()  # fmt: skip
+        tag = commit + ("-dirty" if subprocess.run(["git", "status", "--porcelain"], cwd=ROOT, check=True,
+                                                   capture_output=True, text=True).stdout.strip() else "")  # fmt: skip
+    target = f"{PUSH}/aegis/{key}:{tag}"
+    run("docker", "tag", source, target)
+    printed = subprocess.run(["docker", "push", "--platform", "linux/amd64", target], check=True,
+                             capture_output=True, text=True).stdout  # fmt: skip
+    digest = re.findall(r"digest: (sha256:[0-9a-f]{64})", printed)[-1]
+    # Tag and digest: the digest decides what runs; the tag tells people (and the
+    # database operator, which reads the Postgres version from it) what it is.
+    return f"{PULL}/aegis/{key}:{tag}@{digest}"
+
+
+def kube_deploy() -> None:
+    """Build once, push, SBOM, scan, sign, verify, then deploy by digest. Safe to repeat."""
+    secrets = dotenv()
+    os.environ["COSIGN_PASSWORD"] = secrets["COSIGN_PASSWORD"]
+    run("docker", "compose", "build")
+    sources = json.loads(subprocess.run(["uv", "run", "-q", "--no-project", "--with", "pyyaml", "deploy/kube_values.py",
+                                         "--images"], cwd=ROOT, check=True, capture_output=True, text=True).stdout)  # fmt: skip
+    sources["postgres"] = EXTRA_IMAGES["postgres"]
+    (OUT / "sbom").mkdir(parents=True, exist_ok=True)
+    (OUT / "scan").mkdir(exist_ok=True)
+    if not (OUT / "cosign.key").exists():
+        tools("sh", "-c", "cd deploy/out && cosign generate-key-pair >/dev/null")
+    images, findings = {}, {}
+    for key, source in sources.items():
+        ref = images[key] = push(key, source)
+        sbom = f"deploy/out/sbom/{key}.spdx.json"
+        tools("syft", "-q", ref, "-o", f"spdx-json={sbom}")
+        # Scanned from the SBOM: what was scanned is what was signed and what runs.
+        report = subprocess.run(
+            ["docker", "run", "--rm", "-v", f"{ROOT}:/src", "-w", "/src", "-v", "aegis-trivy:/root/.cache", TRIVY,
+             "sbom", "--quiet", "--severity", "CRITICAL", "--ignore-unfixed", "--format", "json", sbom],
+            check=True, capture_output=True, text=True,
+        ).stdout  # fmt: skip
+        (OUT / "scan" / f"{key}.json").write_text(report, encoding="utf-8")
+        found = sorted({v["VulnerabilityID"] for r in json.loads(report).get("Results") or []
+                        for v in r.get("Vulnerabilities") or []})  # fmt: skip
+        findings[key] = found
+        # No public transparency log: the key is the trust root of this staging cluster.
+        sign = ["--key", "deploy/out/cosign.key", "--tlog-upload=false", "--allow-http-registry", "-y"]
+        tools("cosign", "sign", *sign, ref)
+        tools("cosign", "attest", *sign, "--type", "spdxjson", "--predicate", sbom, ref)
+    # Before anything is released: each signature, and the signed SBOM, checks out against our key.
+    check = ["--key", "deploy/out/cosign.pub", "--insecure-ignore-tlog=true", "--allow-http-registry",
+             "--allow-insecure-registry"]  # fmt: skip
+    for ref in images.values():
+        tools("cosign", "verify", *check, ref, capture=True)
+        tools("cosign", "verify-attestation", *check, "--type", "spdxjson", ref, capture=True)
+    print("signatures and SBOM attestations: verified for", len(images), "images")
+    own = {k: v for k, v in findings.items() if k.startswith("aegis-") and v}
+    for key, found in findings.items():
+        print(f"critical, fixable: {key}: {', '.join(found) or 'none'}")
+    if own:
+        sys.exit(f"our images have fixable critical vulnerabilities: {own}")
+    (OUT / "images.json").write_text(json.dumps({"images": images}, indent=2), encoding="utf-8")
+    release()
+
+
+def release(*extra: str, check: bool = True) -> int:
+    """Install or upgrade the release from deploy/out/images.json."""
+    secrets = dotenv()
+    namespace = {
+        "apiVersion": "v1", "kind": "Namespace",
+        "metadata": {"name": "aegis", "labels": {
+            f"pod-security.kubernetes.io/{mode}": "restricted" for mode in ("enforce", "audit", "warn")}},
+    }  # fmt: skip
+    # Secrets go through standard input, never a command line or a file in the chart.
+    roles = {"pg-aegis-owner": "aegis_owner", "pg-aegis-app": "aegis_app", "pg-aegis-platform": "aegis_platform",
+             "pg-aegis-ingest": "aegis_ingest", "pg-keycloak": "keycloak"}  # fmt: skip
+    passwords = {"aegis_owner": "AEGIS_OWNER_PASSWORD", "aegis_app": "AEGIS_APP_PASSWORD",
+                 "aegis_platform": "AEGIS_PLATFORM_PASSWORD", "aegis_ingest": "AEGIS_INGEST_PASSWORD",
+                 "keycloak": "KEYCLOAK_DB_PASSWORD"}  # fmt: skip
+    items = [namespace, {"apiVersion": "v1", "kind": "Secret", "type": "Opaque",
+                         "metadata": {"name": "aegis-secrets", "namespace": "aegis"}, "stringData": secrets}]  # fmt: skip
+    items += [{"apiVersion": "v1", "kind": "Secret", "type": "kubernetes.io/basic-auth",
+               "metadata": {"name": name, "namespace": "aegis", "labels": {"cnpg.io/reload": "true"}},
+               "stringData": {"username": user, "password": secrets[passwords[user]]}}
+              for name, user in roles.items()]  # fmt: skip
+    kubectl("apply", "-f", "-", stdin=json.dumps({"apiVersion": "v1", "kind": "List", "items": items}))
+    backends = kubectl("get", "nodes", "-l", "aegis.io/pool=backends", "-o", "jsonpath={.items[0].spec.podCIDR}",
+                       capture=True).strip()  # fmt: skip
+    values = json.loads((OUT / "images.json").read_text(encoding="utf-8"))
+    (OUT / "release.json").write_text(json.dumps({**values, "backendNetwork": backends}), encoding="utf-8")
+    full = ["helm", "upgrade", "--install", "aegis", "deploy/helm/aegis", "-n", "aegis",
+            "-f", "deploy/helm/aegis/values-services.yaml", "-f", "deploy/out/release.json",
+            "--wait", "--wait-for-jobs", "--timeout", "15m", *extra]  # fmt: skip
+    started = time.monotonic()
+    code = subprocess.run(["docker", "run", "--rm", "--network", "kind", "-v", "aegis-tools-home:/home/tools", "-v", f"{ROOT}:/work",
+                           "-w", "/work", "aegis-tools:local", *full], cwd=ROOT, check=False).returncode  # fmt: skip
+    print(f"release: {'ready' if code == 0 else 'FAILED'} after {time.monotonic() - started:.0f} s")
+    if check and code:
+        sys.exit(code)
+    return code
+
+
+def kube_release() -> None:
+    """Install or upgrade the release from the images kube-deploy last verified, without rebuilding."""
+    release()
+
+
+def kube_smoke() -> None:
+    """helm test: the attack simulator registers the banks inside the cluster, then attacks them."""
+    tools("helm", "test", "aegis", "-n", "aegis", "--timeout", "20m", "--logs")
+
+
+def kube_status() -> None:
+    kubectl("get", "pods,pvc,hpa,pdb", "-n", "aegis", "-o", "wide")
+    tools("helm", "history", "aegis", "-n", "aegis")
+
+
+def kube_rollback() -> None:
+    """A bad release does not take the service down, and a rollback restores the last good one."""
+    images = json.loads((OUT / "images.json").read_text(encoding="utf-8"))["images"]
+    good = int(
+        json.loads(tools("helm", "status", "aegis", "-n", "aegis", "-o", "json", capture=True))["version"]
+    )
+    watch = watcher()
+    # A plausible mistake: the gateway is pointed at another of our signed images.
+    bad = json.dumps({"images": {**images, "aegis-gateway": images["aegis-control-plane"]}})
+    (OUT / "bad.json").write_text(bad, encoding="utf-8")
+    code = release("-f", "deploy/out/bad.json", "--timeout", "3m", check=False)
+    (OUT / "bad.json").unlink()
+    if code == 0:
+        sys.exit("the bad release was accepted")
+    kubectl("get", "pods", "-n", "aegis", "-l", "app.kubernetes.io/name=edge")
+    started = time.monotonic()
+    tools("helm", "rollback", "aegis", str(good), "-n", "aegis", "--wait", "--timeout", "10m")
+    print(f"rollback: to revision {good} in {time.monotonic() - started:.0f} s")
+    kubectl("rollout", "status", "statefulset/edge", "-n", "aegis", "--timeout", "5m")
+    running = kubectl("get", "pods", "-n", "aegis", "-l", "app.kubernetes.io/name=edge", "-o",
+                      "jsonpath={range .items[*]}{.spec.containers[1].image}{'\\n'}{end}", capture=True).split()  # fmt: skip
+    if set(running) != {images["aegis-gateway"]}:
+        sys.exit(f"gateways run {set(running)}, not the last good image")
+    result = finish(watch)
+    print(f"rollback: gateways back on {images['aegis-gateway']}")
+    if result["failed"]:
+        sys.exit(
+            f"{result['failed']} of {result['sent']} requests failed during the bad release and the rollback"
+        )
+
+
+WATCH = """
+import json, time, urllib.error, urllib.request
+sent = failed = 0; first = said = time.monotonic()
+while time.monotonic() - first < float(__import__("os").environ["SECONDS_"]):
+    sent += 1
+    try:
+        urllib.request.urlopen(urllib.request.Request("http://envoy:8080/", headers={"Host": "bank-a.example"}), timeout=2)
+    except urllib.error.HTTPError as e:
+        failed += e.code >= 500
+    except Exception:
+        failed += 1
+    if time.monotonic() - said > 1:
+        print(json.dumps({"sent": sent, "failed": failed}), flush=True); said = time.monotonic()
+    time.sleep(0.05)
+"""
+
+
+def watcher(seconds: int = 900) -> str:
+    """A pod that asks the gateway twenty times a second and counts answers that are not decisions."""
+    images = json.loads((OUT / "images.json").read_text(encoding="utf-8"))["images"]
+    pod = {
+        "apiVersion": "v1", "kind": "Pod",
+        "metadata": {"name": "watch", "namespace": "aegis", "labels": {"net.aegis.io/edge": "true"}},
+        "spec": {
+            "restartPolicy": "Never", "automountServiceAccountToken": False,
+            "nodeSelector": {"aegis.io/pool": "platform"},
+            "securityContext": {"runAsNonRoot": True, "seccompProfile": {"type": "RuntimeDefault"}},
+            "containers": [{
+                "name": "watch", "image": images["aegis-lab"], "command": ["python", "-c", WATCH],
+                "env": [{"name": "SECONDS_", "value": str(seconds)}],
+                "securityContext": {"runAsUser": 65532, "allowPrivilegeEscalation": False,
+                                    "readOnlyRootFilesystem": True, "capabilities": {"drop": ["ALL"]}},
+                "resources": {"limits": {"cpu": "200m", "memory": "128Mi"}},
+            }],
+        },
+    }  # fmt: skip
+    kubectl("delete", "pod", "watch", "-n", "aegis", "--ignore-not-found")
+    kubectl("apply", "-f", "-", stdin=json.dumps(pod))
+    kubectl("wait", "pod/watch", "-n", "aegis", "--for=condition=Ready", "--timeout=120s")
+    return "watch"
+
+
+def finish(pod: str) -> dict:
+    time.sleep(2)
+    last = json.loads(kubectl("logs", pod, "-n", "aegis", "--tail=1", capture=True))
+    kubectl("delete", "pod", pod, "-n", "aegis", "--wait=false")
+    print(f"watch: {last['failed']} of {last['sent']} requests got no decision (5xx or no answer)")
+    return last
+
+
 def dlq() -> None:
     """List events that could not be processed. `dlq-replay` sends them through again."""
     run("docker", "compose", "run", "--rm", "--no-deps", "topics", "dlq")
@@ -718,6 +1034,13 @@ STEPS = (
     dlq_replay,
     load,
     capacity,
+    kube_up,
+    kube_deploy,
+    kube_release,
+    kube_smoke,
+    kube_status,
+    kube_rollback,
+    kube_down,
     backup,
     restore_drill,
     browser,

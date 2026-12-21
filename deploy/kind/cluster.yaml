@@ -1,0 +1,18 @@
+# The staging cluster: one control plane, one worker for the platform, and one
+# for the lab's backends. Backends get their own node so that "backends live in
+# this address range" holds as it does with Compose's lab network: the range is
+# that node's pod range, and the route server refuses addresses outside it.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: aegis
+nodes:
+  - role: control-plane
+  - role: worker
+    labels: { aegis.io/pool: platform }
+  - role: worker
+    labels: { aegis.io/pool: backends }
+# Images come from the local registry, by digest (dev.py kube-deploy).
+containerdConfigPatches:
+  - |-
+    [plugins."io.containerd.grpc.v1.cri".registry]
+      config_path = "/etc/containerd/certs.d"

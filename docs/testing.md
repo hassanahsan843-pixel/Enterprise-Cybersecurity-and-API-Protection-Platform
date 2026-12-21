@@ -317,6 +317,26 @@ The suite is not part of `check`: its numbers depend on the machine. Running it 
 
 The [backup and recovery](backup-recovery.md) page has the last result and the manual steps.
 
+## Kubernetes staging
+
+On a kind cluster ([deployment](deployment.md)), not part of `check` or `e2e`: it needs
+the Compose stack stopped and takes about 15 minutes from an empty machine.
+
+- `dev.py kube-deploy` passes when every image has an SBOM, has no critical
+  vulnerability with a fix (our images; third-party findings are printed), and its
+  signature and signed SBOM verify against the staging key, and then every workload
+  becomes ready and both jobs finish.
+- `dev.py kube-smoke` (`helm test`) runs the attack simulator inside the cluster: it
+  registers both banks through the console API with real sign-ins, then runs the
+  attack suite. It passes with no failed check. The two cases that need the lab's
+  "internet" (partner and attacker hosts) print `SKIP`; they run with Compose.
+- `dev.py kube-rollback` releases a gateway pointed at the wrong image. It passes when
+  that release fails, the old gateways keep deciding every request while it does,
+  the rollback brings back the last good digest, and no request goes undecided.
+
+`dev.py lint` checks that the chart's generated values match `compose.yaml` and that
+the chart lints.
+
 ## Faults these tests found
 
 | Found by | Fault | Fix |
@@ -347,3 +367,8 @@ The [backup and recovery](backup-recovery.md) page has the last result and the m
 | Outage drill | After gateways were replaced, the health page stayed red for an hour because of their old names | Silent for 5 minutes means gone: listed, not counted |
 | Restore drill | The first version stopped Postgres cleanly, which archives the last WAL, and showed 0.1 s of loss | Killed with SIGKILL, as a crash: 23 s |
 | Restore drill | Measured with events, data loss came out negative: Kafka kept the outage's events and they were stored after the restore | A heartbeat table measures it |
+| Kubernetes deploy | Kafka never became ready: its health check, copied from Compose, connected through its own Service, which only routes to pods that are already ready | Probes ask the pod itself |
+| Kubernetes deploy | The database operator refused an image given only by digest: it reads the Postgres version from the tag | Tag and digest; the digest decides what runs |
+| Kubernetes deploy | The scanner could not start: it binds its ZAP forwarder to an address of Compose's ZAP network | Loopback in the cluster, where there is no ZAP: unreachable from the lab, as intended |
+| Kubernetes deploy | Keycloak could not start with a read-only root file system | Whether a root file system is read-only now comes from `compose.yaml` instead of a second list |
+| Kubernetes deploy | Signature verification failed against the plain-HTTP staging registry, though signing worked | Verification also told the registry is insecure; it then checks the signed SBOM too |

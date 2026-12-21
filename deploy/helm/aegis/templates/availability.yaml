@@ -1,0 +1,20 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: { name: edge }
+spec:
+  # Draining a node never takes the last gateway: requests would be refused.
+  minAvailable: 1
+  selector: { matchLabels: { app.kubernetes.io/name: edge, app.kubernetes.io/instance: {{ .Release.Name }} } }
+{{- range $name, $a := .Values.autoscaling }}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: { name: {{ $name }} }
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: {{ (index $.Values.services $name).kind }}, name: {{ $name }} }
+  minReplicas: {{ $a.min }}
+  maxReplicas: {{ $a.max }}
+  metrics: [{ type: Resource, resource: { name: cpu, target: { type: Utilization, averageUtilization: {{ $a.cpu }} } } }]
+  behavior:
+    scaleDown: { stabilizationWindowSeconds: 300 }
+{{- end }}

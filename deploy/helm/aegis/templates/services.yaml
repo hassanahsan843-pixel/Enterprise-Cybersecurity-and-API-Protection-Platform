@@ -1,0 +1,43 @@
+{{- range $name, $s := .Values.services }}
+{{- if include "aegis.wanted" (dict "root" $ "name" $name) }}
+{{- range $service, $ports := $s.services }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $service }}
+  labels: {{- include "aegis.labels" (dict "root" $ "name" $name) | nindent 4 }}
+spec:
+  {{- if $s.headless }}
+  # Backends are reached at their pod addresses, which the route server checks.
+  clusterIP: None
+  {{- end }}
+  selector: { app.kubernetes.io/name: {{ $name }}, app.kubernetes.io/instance: {{ $.Release.Name }} }
+  ports:
+    {{- range $port, $number := $ports }}
+    - { name: {{ $port }}, port: {{ $number }}, targetPort: {{ $number }} }
+    {{- end }}
+{{- end }}
+{{- if eq $s.kind "StatefulSet" }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-pods
+  labels: {{- include "aegis.labels" (dict "root" $ "name" $name) | nindent 4 }}
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector: { app.kubernetes.io/name: {{ $name }}, app.kubernetes.io/instance: {{ $.Release.Name }} }
+  ports: [{ name: none, port: 1 }]
+{{- end }}
+{{- end }}
+{{- end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: envoy
+data:
+  envoy.yaml: |-
+    {{- .Files.Get "files/envoy.yaml" | nindent 4 }}

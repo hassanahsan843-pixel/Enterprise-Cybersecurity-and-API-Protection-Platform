@@ -1,0 +1,60 @@
+{{- /*
+The databases, run by the CloudNativePG operator (dev.py kube-up installs it).
+Roles are those of database/init/10-roles.sh; their passwords are in Secrets that
+dev.py kube-deploy writes from .env, never in the chart.
+*/ -}}
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata: { name: postgres }
+spec:
+  instances: {{ .Values.postgres.instances }}
+  imageName: {{ include "aegis.image" (dict "root" . "name" "postgres") }}
+  enableSuperuserAccess: false
+  storage: { size: {{ .Values.postgres.storage }} }
+  inheritedMetadata:
+    labels: { net.aegis.io/core: "true", net.aegis.io/scoring: "true" }
+  resources:
+    requests: { cpu: 100m, memory: 384Mi }
+    limits: { cpu: "1", memory: 768Mi }
+  bootstrap:
+    initdb:
+      database: aegis
+      owner: aegis_owner
+      secret: { name: pg-aegis-owner }
+      postInitApplicationSQL:
+        # As 10-roles.sh: nobody may connect or use the schema unless granted.
+        - CREATE ROLE aegis_connect NOLOGIN
+        - REVOKE ALL ON DATABASE aegis FROM PUBLIC
+        - GRANT CONNECT ON DATABASE aegis TO aegis_connect
+        - REVOKE ALL ON SCHEMA public FROM PUBLIC
+        - ALTER SCHEMA public OWNER TO aegis_owner
+        - GRANT USAGE ON SCHEMA public TO aegis_connect
+  managed:
+    roles:
+      {{- range list "app" "platform" "ingest" }}
+      - name: aegis_{{ . }}
+        login: true
+        superuser: false
+        bypassrls: false
+        inRoles: [aegis_connect]
+        passwordSecret: { name: pg-aegis-{{ . }} }
+      {{- end }}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata: { name: identity-db }
+spec:
+  instances: 1
+  imageName: {{ include "aegis.image" (dict "root" . "name" "postgres") }}
+  enableSuperuserAccess: false
+  storage: { size: {{ .Values.postgres.identityStorage }} }
+  inheritedMetadata:
+    labels: { net.aegis.io/identity: "true" }
+  resources:
+    requests: { cpu: 50m, memory: 256Mi }
+    limits: { cpu: "1", memory: 512Mi }
+  bootstrap:
+    initdb:
+      database: keycloak
+      owner: keycloak
+      secret: { name: pg-keycloak }

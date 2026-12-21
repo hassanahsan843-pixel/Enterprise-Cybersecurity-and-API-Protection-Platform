@@ -694,6 +694,9 @@ def business_flows(desk: dict[str, httpx.Client]) -> None:
 
 
 PROXY = ("10.213.0.250", 3128)
+# The partner and the attacker's collector live on the lab's "internet", which only
+# Compose has. The Kubernetes smoke test sets this to 0 and says what it skipped.
+OUTSIDE = os.environ.get("AEGIS_LAB_OUTSIDE", "1") == "1"
 PARTNER, COLLECTOR = "api.partner.test", "collect.attacker.test"
 
 
@@ -880,8 +883,11 @@ def attack() -> None:
     false_alarms(desk)
     risk_decides(desk)
     business_flows(desk)
-    outbound_connections(desk)
-    forged_request_leaves()
+    if OUTSIDE:
+        outbound_connections(desk)
+        forged_request_leaves()
+    else:
+        print("SKIP  Outbound connections, forged requests leaving   no lab internet here (Compose only)")
     firewall_watches(desk)
     hidden_endpoint(desk)
     no_unexplained_events(desk, start)
