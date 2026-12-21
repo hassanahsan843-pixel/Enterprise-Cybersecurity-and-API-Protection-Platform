@@ -1,0 +1,32 @@
+# Settings for a deployment. What runs, and with which environment, is in
+# values-services.yaml, written from compose.yaml by deploy/kube_values.py.
+
+# Every image by digest. dev.py kube-deploy fills this after it has pushed,
+# signed and scanned each image; a missing entry fails the render.
+images: {}
+
+# The Secret holding every value Compose reads from .env, by the same names.
+secret: aegis-secrets
+
+# The address range the lab's backends get: the pod range of the node they run on.
+# The route server refuses backends outside it, as it does Compose's lab network.
+backendNetwork: ""
+
+# The lab's backends and token issuer. Off for anything but the lab.
+lab: true
+
+# When the cluster's address ranges are not known to the chart: the API server,
+# which the database operator's instances talk to.
+apiServer: { port: 6443 }
+
+autoscaling:
+  edge: { min: 2, max: 4, cpu: 70 }
+
+postgres:
+  image: ""          # from images.postgres
+  instances: 1
+  storage: 2Gi
+  identityStorage: 1Gi
+
+# Images may come only from here (admission.yaml).
+registry: aegis-registry:5000

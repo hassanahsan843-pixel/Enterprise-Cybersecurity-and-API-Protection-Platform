@@ -53,6 +53,8 @@ uv run --no-project scripts/dev.py down
 - [Testing and results](docs/testing.md)
 - [Implementation plan](docs/IMPLEMENTATION_PLAN.md)
 - [Threat model](docs/security/threat-model.md)
+- [Deploying to Kubernetes](docs/deployment.md)
+- [Backup and recovery](docs/backup-recovery.md)
 - [Decision records](docs/adr)
 - [G0 experiments and results](experiments/g0/README.md)
 

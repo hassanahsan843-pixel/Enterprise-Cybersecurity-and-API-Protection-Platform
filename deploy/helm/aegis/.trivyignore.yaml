@@ -1,0 +1,8 @@
+# Accepted findings for the chart, scanned by `dev.py deps`.
+misconfigurations:
+  - id: KSV-0014
+    paths: ["templates/workloads.yaml"]
+    statement: >-
+      Kafka, OpenSearch and Keycloak write to their root file systems. Exactly these
+      three: deploy/kube_values.py fails lint if any other container joins them.
+      See docs/deployment.md.
