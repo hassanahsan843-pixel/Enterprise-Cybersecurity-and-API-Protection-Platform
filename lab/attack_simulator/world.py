@@ -6,15 +6,15 @@ from pathlib import Path
 import httpx
 import yaml
 
-from lab.attack_simulator.login import operator
+from lab.attack_simulator.login import SECURE, operator
 
-GATEWAY = "http://envoy:8080"
-CONTROL = "http://control-plane:8000/api/v1"
+GATEWAY = "https://envoy:8080"
+CONTROL = "https://control-plane:8000/api/v1"
 ISSUER = "http://issuer:8000"
 HERE = Path(__file__).parent
 SPECS = HERE.parent / "specs"
 
-http = httpx.Client(timeout=10)
+http = httpx.Client(timeout=10, verify=SECURE)
 scenarios = yaml.safe_load((HERE / "scenarios.yaml").read_text(encoding="utf-8"))
 
 

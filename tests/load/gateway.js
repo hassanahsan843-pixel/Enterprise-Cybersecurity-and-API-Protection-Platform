@@ -78,7 +78,7 @@ export function toBackend(data) {
 }
 
 export function toGateway(data) {
-  const api = "http://envoy:8080/api/v1";
+  const api = "https://envoy:8080/api/v1";
   const good = any(data.good);
   if (Math.random() < 0.8) {
     const reply = http.get(`${api}/accounts/acc-1001`, { headers: good });

@@ -222,6 +222,7 @@ The dashboard's type check and tests run inside the control-plane image build, s
 | Test | Result |
 |---|---|
 | Indexing with a real OpenSearch | The template takes every event field and refuses unknown ones; an event indexed twice is there once; setup can repeat; the retention policy attaches to new indices |
+| TLS on every connection (ADR 0023) | Postgres, Redis and Kafka refuse plaintext, TLS 1.1 and a client trusting another authority, and accept the lab's own settings ([labtls_test.go](../gateway/internal/labtls/labtls_test.go)); every published port serves TLS 1.2 or later with the lab's certificate and refuses plain HTTP and TLS 1.1 (`dev.py attack`); browsers are told HTTPS only |
 | OpenSearch's security plugin (G7f) | Refused: no login (401), a wrong password (401), a server certificate from anyone but the lab authority, plain HTTP, the test user reading or deleting events, reading the security index, or changing users (403) |
 | A refused event, an overloaded cluster | The refused event is skipped and counted; overload makes the batch come again |
 | Search by two tenants | Each sees only its own events, in its counts as well |
@@ -382,6 +383,12 @@ the chart lints.
 | OpenSearch security plugin | With the plugin on, the retention policy never attached to new indices: the index's creator also needs `indices:admin/opensearch/ism/managedindex`, and nothing says so but a log line | Permission granted to the indexer; the integration test checks that retention attaches |
 | OpenSearch security plugin | A wildcard search over indices the user may not read answers 200 with nothing, not 403 | The refusal tests name a concrete index |
 | G7 gate, cluster from empty | The tools image had become non-root in G7d after the last run from empty: it could no longer overwrite SBOMs, or read the signing key, written by its earlier root self | SBOMs written afresh; the encrypted key handed to cosign through the environment |
+| TLS everywhere | A fresh Postgres volume would not start: the tight file mask used to write the key passed on to the image's own setup, which made a directory the database user cannot enter | The mask applies only while the key files are written |
+| TLS everywhere | Two attack probes opened plain sockets to Envoy and eight used the system's authorities: they stopped working, as an attacker's would | Raw bytes sent inside TLS; every probe uses the lab authority |
+| TLS everywhere, cluster | The deploy copied all of `.env` into the cluster, the authority's private key included: anyone who could read that Secret could have impersonated every service | The key stays on the issuing machine |
+| TLS everywhere, cluster | The migration job could not write the authority for libpq: the cluster gives it a read-only file system, which Compose did not | Read-only with a memory-backed `/tmp` in both |
+| TLS everywhere, browser tests | Node checks the gateway's certificate against the `Host` header (`bank-a.lab.test`), not the address it connects to | The edge's certificate also names `*.lab.test`, the names it answers for |
+| Restore drill | It waited a fixed 75 s before losing the disk, but WAL is archived every 60 s and copied off the machine every minute: one run lost every heartbeat and could not measure the loss | It waits for a WAL segment written after the heartbeats began, then for an off-site copy started after that |
 | ASVS mapping | Four rows first cited tests that do not test what the row claimed | Each citation checked against the test; lint now checks that every cited file exists and that every Level 1 and 2 requirement appears once |
 | First Prometheus run | Worker processes export the gateway's policy-contact metric as 0, so "no contact with the control plane" would have paged for every worker | Rules and the dashboard look at gateways only; a promtool test keeps it so |
 | Alert drill design | Gateways found through DNS vanish when stopped, so "one gateway down" could never fire | Scraped by name, one target per replica |

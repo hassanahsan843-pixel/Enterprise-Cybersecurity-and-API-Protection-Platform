@@ -23,6 +23,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"golang.org/x/time/rate"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/health"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 
@@ -34,6 +35,7 @@ import (
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/features"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/firewall"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/flow"
+	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/labtls"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/owners"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/pipeline"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/proxy"
@@ -100,8 +102,12 @@ func main() {
 }
 
 func healthcheck(address, path string) int {
-	c := http.Client{Timeout: time.Second}
-	resp, err := c.Get("http://127.0.0.1" + address + path)
+	secure, err := labtls.ClientFromEnv()
+	if err != nil {
+		return 1
+	}
+	c := http.Client{Timeout: time.Second, Transport: &http.Transport{TLSClientConfig: secure}}
+	resp, err := c.Get("https://127.0.0.1" + address + path)
 	if err != nil || resp.StatusCode != http.StatusOK {
 		return 1
 	}
@@ -124,12 +130,16 @@ func keyFromEnv(name string) ([]byte, error) {
 	return key, nil
 }
 
-func redisFromEnv() *redis.Client {
+func redisFromEnv() (*redis.Client, error) {
+	secure, err := labtls.ClientFromEnv()
+	if err != nil {
+		return nil, fmt.Errorf("redis: %w", err)
+	}
 	return redis.NewClient(&redis.Options{
-		Addr: env("AEGIS_REDIS_ADDR", "redis:6379"), Password: os.Getenv("AEGIS_REDIS_PASSWORD"),
+		Addr: env("AEGIS_REDIS_ADDR", "redis:6379"), Password: os.Getenv("AEGIS_REDIS_PASSWORD"), TLSConfig: secure,
 		DialTimeout: 100 * time.Millisecond, ReadTimeout: 100 * time.Millisecond, WriteTimeout: 100 * time.Millisecond,
 		PoolSize: 50, MaxRetries: -1, ContextTimeoutEnabled: true,
-	})
+	}), nil
 }
 
 func run() error {
@@ -178,7 +188,10 @@ func run() error {
 	}
 	sink := events.NewQueue(pipeline.Sender{Client: broker}, env("AEGIS_SPOOL_DIR", "/data/spool"))
 
-	rdb := redisFromEnv()
+	rdb, err := redisFromEnv()
+	if err != nil {
+		return err
+	}
 	defer rdb.Close()
 
 	host, err := os.Hostname()
@@ -186,8 +199,17 @@ func run() error {
 		return err
 	}
 	verifier := auth.NewVerifier(auth.NewKeys(), []byte(pepper))
+	secure, err := labtls.ClientFromEnv()
+	if err != nil {
+		return err
+	}
+	// Envoy, the control plane and Prometheus reach the gateway over TLS only.
+	served, err := labtls.ServerFromEnv("GATEWAY")
+	if err != nil {
+		return err
+	}
 	policies := &bundle.Client{
-		URL: env("AEGIS_BUNDLE_URL", "http://control-plane:8000/internal/v1/bundle"), Token: token,
+		URL: env("AEGIS_BUNDLE_URL", "https://control-plane:8000/internal/v1/bundle"), Token: token, TLS: secure,
 		File: env("AEGIS_BUNDLE_FILE", "/data/bundle.json"), Interval: 2 * time.Second, OnChange: verifier.Purge,
 		Key: trusted, Node: host, MaxAge: maxAge, Spool: sink.SpoolPercent,
 	}
@@ -200,7 +222,7 @@ func run() error {
 	watcher.Run()
 
 	var draining atomic.Bool
-	server := grpc.NewServer(grpc.MaxConcurrentStreams(10_000))
+	server := grpc.NewServer(grpc.Creds(credentials.NewTLS(served)), grpc.MaxConcurrentStreams(10_000))
 	extprocv3.RegisterExternalProcessorServer(server, &proxy.Server{
 		Engine: &engine.Engine{
 			Owners:   owners.New(env("AEGIS_OWNER_SOCKET", "/run/aegis/owners.sock"), signer.OwnerLookup),
@@ -240,9 +262,9 @@ func run() error {
 		}
 	})
 	mux.Handle("POST /replay", replay(token))
-	admin := &http.Server{Addr: adminAddr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	admin := &http.Server{Addr: adminAddr, Handler: mux, ReadHeaderTimeout: 5 * time.Second, TLSConfig: served}
 	failed := make(chan error, 2)
-	go func() { failed <- admin.ListenAndServe() }()
+	go func() { failed <- admin.ListenAndServeTLS("", "") }()
 
 	// The container publishes no ports; only the internal network reaches this.
 	// nosemgrep: go.lang.security.audit.net.bind_all.avoid-bind-to-all-interfaces

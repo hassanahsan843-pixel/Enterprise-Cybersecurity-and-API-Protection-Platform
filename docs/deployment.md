@@ -65,7 +65,8 @@ compose.yaml** by `deploy/kube_values.py` into `values-services.yaml` (and a cop
 out of date, so the two descriptions cannot drift apart. Secrets are never in it:
 every `${NAME}` Compose fills from `.env` becomes a reference to the key `NAME` of
 the Secret `aegis-secrets`, which `kube-deploy` writes from `.env` through standard
-input.
+input. The lab authority's private key is left out: it stays on the machine that
+issues certificates.
 
 | Concern | How |
 |---|---|
@@ -102,4 +103,6 @@ input.
   this laptop it scales the gateways up readily. Requests and the target need tuning
   on real hardware.
 - Keycloak and the console are reached only from inside the cluster (or with
-  `kubectl port-forward`); there is no ingress controller or TLS in this staging setup.
+  `kubectl port-forward`); there is no ingress controller. Every connection inside
+  uses TLS as with Compose ([ADR 0023](adr/0023-tls-everywhere.md)): the databases
+  get the lab's certificates through the operator and refuse plaintext.

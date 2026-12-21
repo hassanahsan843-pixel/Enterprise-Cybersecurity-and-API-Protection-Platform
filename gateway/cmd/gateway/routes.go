@@ -18,6 +18,7 @@ import (
 
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/bundle"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/egress"
+	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/labtls"
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/routes"
 )
 
@@ -62,10 +63,14 @@ func runRoutes() error {
 	if err != nil {
 		return err
 	}
+	secure, err := labtls.ClientFromEnv()
+	if err != nil {
+		return err
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	config := &bundle.Client{
-		URL: env("AEGIS_BUNDLE_URL", "http://control-plane:8000/internal/v1/bundle"), Token: os.Getenv("AEGIS_GATEWAY_TOKEN"),
+		URL: env("AEGIS_BUNDLE_URL", "https://control-plane:8000/internal/v1/bundle"), Token: os.Getenv("AEGIS_GATEWAY_TOKEN"), TLS: secure,
 		File: env("AEGIS_BUNDLE_FILE", "/data/bundle.json"), Interval: 2 * time.Second, OnChange: func() {},
 		Key: trusted, MaxAge: time.Hour,
 	}

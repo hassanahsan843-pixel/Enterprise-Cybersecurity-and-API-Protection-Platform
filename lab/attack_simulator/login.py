@@ -1,19 +1,23 @@
 """Logs fictional operators in through Keycloak's real pages, as a browser does."""
 
+import base64
 import hmac
 import html
 import os
 import re
+import ssl
 import time
 from functools import cache
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import httpx
 
-CONTROL = "http://control-plane:8000/api/v1"
-PROVIDER = "http://keycloak:8080"
+CONTROL = "https://control-plane:8000/api/v1"
+PROVIDER = "https://keycloak:8443"
 # Addresses on the developer's machine, and the same services from in here.
-INSIDE = {"http://127.0.0.1:18000": "http://control-plane:8000", "http://127.0.0.1:18081": PROVIDER}
+INSIDE = {"https://127.0.0.1:18000": "https://control-plane:8000", "https://127.0.0.1:18081": PROVIDER}
+# Every platform address is TLS, and only the lab authority is trusted.
+SECURE = ssl.create_default_context(cadata=base64.b64decode(os.environ["AEGIS_CA_CERT"]).decode())
 
 
 last_step: dict[str, int] = {}
@@ -33,7 +37,7 @@ def one_time_code(user: str) -> str:
 
 class Browser:
     def __init__(self) -> None:
-        self.http = httpx.Client(timeout=15)
+        self.http = httpx.Client(timeout=15, verify=SECURE)
 
     def _send(self, method: str, url: str, **options) -> httpx.Response:
         for outside, inside in INSIDE.items():
@@ -90,16 +94,16 @@ def operator(user: str) -> httpx.Client:
     browser = Browser()
     browser.log_in(user).raise_for_status()  # ends on the dashboard's page
     me = browser.http.get(f"{CONTROL}/auth/me").raise_for_status().json()
-    session = {"aegis_session": browser.http.cookies["aegis_session"]}
+    session = {"__Host-aegis": browser.http.cookies["__Host-aegis"]}
     headers = {"X-CSRF-Token": me["csrf_token"]}
-    return httpx.Client(base_url=CONTROL, timeout=10, cookies=session, headers=headers)
+    return httpx.Client(base_url=CONTROL, timeout=10, cookies=session, headers=headers, verify=SECURE)
 
 
 def end_everywhere(user: str) -> None:
     """Log a user out at the provider, as its administrator."""
     form = {"client_id": "admin-cli", "grant_type": "password", "username": "admin"}
     form["password"] = os.environ["KEYCLOAK_ADMIN_PASSWORD"]
-    with httpx.Client(base_url=PROVIDER, timeout=15) as c:
+    with httpx.Client(base_url=PROVIDER, timeout=15, verify=SECURE) as c:
         token = c.post("/realms/master/protocol/openid-connect/token", data=form).raise_for_status().json()
         c.headers["Authorization"] = f"Bearer {token['access_token']}"
         users = c.get("/admin/realms/aegis/users", params={"username": user, "exact": True}).json()

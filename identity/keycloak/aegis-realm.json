@@ -94,7 +94,7 @@
       "optionalClientScopes": [],
       "attributes": {
         "pkce.code.challenge.method": "S256",
-        "backchannel.logout.url": "http://control-plane:8000/api/v1/auth/backchannel-logout",
+        "backchannel.logout.url": "https://control-plane:8000/api/v1/auth/backchannel-logout",
         "backchannel.logout.session.required": "true"
       },
       "protocolMappers": [

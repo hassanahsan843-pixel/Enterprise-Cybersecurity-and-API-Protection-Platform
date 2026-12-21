@@ -18,14 +18,18 @@ services:
         secret: AEGIS_PLATFORM_PASSWORD
       - name: AEGIS_BUNDLE_SIGNING_KEY
         secret: AEGIS_BUNDLE_SIGNING_KEY
+      - name: AEGIS_CA_CERT
+        secret: AEGIS_CA_CERT
+      - name: AEGIS_CONTROL_PLANE_CERT
+        secret: AEGIS_CONTROL_PLANE_CERT
+      - name: AEGIS_CONTROL_PLANE_KEY
+        secret: AEGIS_CONTROL_PLANE_KEY
       - name: AEGIS_GATEWAY_TOKEN
         secret: AEGIS_GATEWAY_TOKEN
       - name: AEGIS_KEY_PEPPER
         secret: AEGIS_KEY_PEPPER
       - name: AEGIS_OIDC_CLIENT_SECRET
         secret: AEGIS_OIDC_CLIENT_SECRET
-      - name: AEGIS_OPENSEARCH_CA
-        secret: AEGIS_CA_CERT
       - name: AEGIS_OPENSEARCH_PASSWORD
         secret: AEGIS_OPENSEARCH_READER_PASSWORD
       - name: AEGIS_SCANNER_TOKEN
@@ -37,11 +41,11 @@ services:
       - name: AEGIS_BOOTSTRAP_ADMIN
         value: platform-admin@aegis.test
       - name: AEGIS_GATEWAY_ADMIN_URL
-        value: http://gateway:9002
+        value: https://gateway:9002
       - name: AEGIS_OIDC_INTERNAL
-        value: http://keycloak:8080/realms/aegis
+        value: https://keycloak:8443/realms/aegis
       - name: AEGIS_OIDC_ISSUER
-        value: http://127.0.0.1:18081/realms/aegis
+        value: https://127.0.0.1:18081/realms/aegis
       - name: AEGIS_OPENSEARCH_URL
         value: https://opensearch:9200
       - name: AEGIS_OPENSEARCH_USER
@@ -49,21 +53,28 @@ services:
       - name: AEGIS_PLATFORM_URL
         value: postgresql+asyncpg://aegis_platform:$(AEGIS_PLATFORM_PASSWORD)@postgres-rw/aegis
       - name: AEGIS_PUBLIC_URL
-        value: http://127.0.0.1:18000
+        value: https://127.0.0.1:18000
       user: 65532
       readOnly: true
       resources:
         cpu: 100m
         memory: 384Mi
       ports:
-        http: 8000
+        https: 8000
       probe:
-        http: /healthz
-        port: 8000
-    volumes: {}
+        exec:
+        - python
+        - -m
+        - app.serve
+        - healthcheck
+      mounts:
+      - name: tmp
+        path: /tmp
+    volumes:
+      tmp: {}
     services:
       control-plane:
-        http: 8000
+        https: 8000
     headless: false
   migrate:
     kind: Job
@@ -77,6 +88,8 @@ services:
       env:
       - name: AEGIS_OWNER_PASSWORD
         secret: AEGIS_OWNER_PASSWORD
+      - name: AEGIS_CA_CERT
+        secret: AEGIS_CA_CERT
       - name: AEGIS_MIGRATION_URL
         value: postgresql+psycopg://aegis_owner:$(AEGIS_OWNER_PASSWORD)@postgres-rw/aegis
       user: 65532
@@ -90,7 +103,11 @@ services:
       - /database/alembic.ini
       - upgrade
       - head
-    volumes: {}
+      mounts:
+      - name: tmp
+        path: /tmp
+    volumes:
+      tmp: {}
   edge:
     kind: StatefulSet
     replicas: 2
@@ -105,12 +122,24 @@ services:
     containers:
     - name: envoy
       image: envoy
-      env: []
+      env:
+      - name: AEGIS_CA_CERT
+        secret: AEGIS_CA_CERT
+      - name: AEGIS_TLS_CERT
+        secret: AEGIS_ENVOY_CERT
+      - name: AEGIS_TLS_KEY
+        secret: AEGIS_ENVOY_KEY
       user: 101
       readOnly: true
       resources:
         cpu: 50m
         memory: 256Mi
+      command:
+      - sh
+      - -c
+      - umask 077 && printf %s "$$AEGIS_TLS_CERT" | base64 -d > /tls/cert.pem && printf %s "$$AEGIS_TLS_KEY" | base64 -d > /tls/key.pem && printf %s "$$AEGIS_CA_CERT" | base64 -d > /tls/ca.pem && { [ "$$(id
+        -u)" != 0 ] || chown -R 101 /tls; } && unset AEGIS_TLS_KEY && exec /docker-entrypoint.sh "$$@"
+      - envoy
       args:
       - envoy
       - -c
@@ -118,13 +147,15 @@ services:
       - --log-level
       - warn
       ports:
-        http: 8080
+        https: 8080
         proxy: 3128
       probe:
         tcp: 8080
       mounts:
       - name: sockets
         path: /run/aegis
+      - name: tmp
+        path: /tls
       - name: envoy-config
         path: /etc/envoy
     - name: gateway
@@ -134,6 +165,12 @@ services:
         secret: AEGIS_ASSERTION_KEY
       - name: AEGIS_BUNDLE_PUBLIC_KEY
         secret: AEGIS_BUNDLE_PUBLIC_KEY
+      - name: AEGIS_CA_CERT
+        secret: AEGIS_CA_CERT
+      - name: AEGIS_GATEWAY_CERT
+        secret: AEGIS_GATEWAY_CERT
+      - name: AEGIS_GATEWAY_KEY
+        secret: AEGIS_GATEWAY_KEY
       - name: AEGIS_GATEWAY_TOKEN
         secret: AEGIS_GATEWAY_TOKEN
       - name: AEGIS_KAFKA_PASSWORD
@@ -161,7 +198,9 @@ services:
         grpc: 9000
         admin: 9002
       probe:
-        grpc: 9000
+        exec:
+        - /gateway
+        - healthcheck
       mounts:
       - name: bundle
         path: /data
@@ -172,6 +211,8 @@ services:
       env:
       - name: AEGIS_BUNDLE_PUBLIC_KEY
         secret: AEGIS_BUNDLE_PUBLIC_KEY
+      - name: AEGIS_CA_CERT
+        secret: AEGIS_CA_CERT
       - name: AEGIS_GATEWAY_TOKEN
         secret: AEGIS_GATEWAY_TOKEN
       - name: AEGIS_EGRESS_LAB_NETWORKS
@@ -203,9 +244,10 @@ services:
       routes:
         claim: 1Gi
       sockets: {}
+      tmp: {}
     services:
       envoy:
-        http: 8080
+        https: 8080
       gateway:
         grpc: 9000
         admin: 9002
@@ -225,8 +267,14 @@ services:
       env:
       - name: AEGIS_INGEST_PASSWORD
         secret: AEGIS_INGEST_PASSWORD
+      - name: AEGIS_CA_CERT
+        secret: AEGIS_CA_CERT
       - name: AEGIS_KAFKA_PASSWORD
         secret: AEGIS_KAFKA_PROCESSOR_PASSWORD
+      - name: AEGIS_WORKERS_CERT
+        secret: AEGIS_WORKERS_CERT
+      - name: AEGIS_WORKERS_KEY
+        secret: AEGIS_WORKERS_KEY
       - name: AEGIS_EVENTS_URL
         value: postgres://aegis_ingest:$(AEGIS_INGEST_PASSWORD)@postgres-rw/aegis
       - name: AEGIS_KAFKA_ADDR
@@ -264,10 +312,16 @@ services:
       env:
       - name: AEGIS_INGEST_PASSWORD
         secret: AEGIS_INGEST_PASSWORD
+      - name: AEGIS_CA_CERT
+        secret: AEGIS_CA_CERT
       - name: AEGIS_KAFKA_PASSWORD
         secret: AEGIS_KAFKA_DETECTOR_PASSWORD
       - name: AEGIS_REDIS_PASSWORD
         secret: AEGIS_REDIS_PASSWORD
+      - name: AEGIS_WORKERS_CERT
+        secret: AEGIS_WORKERS_CERT
+      - name: AEGIS_WORKERS_KEY
+        secret: AEGIS_WORKERS_KEY
       - name: AEGIS_EVENTS_URL
         value: postgres://aegis_ingest:$(AEGIS_INGEST_PASSWORD)@postgres-rw/aegis
       - name: AEGIS_KAFKA_ADDR
@@ -302,8 +356,14 @@ services:
     - name: featurizer
       image: aegis-gateway
       env:
+      - name: AEGIS_CA_CERT
+        secret: AEGIS_CA_CERT
       - name: AEGIS_KAFKA_PASSWORD
         secret: AEGIS_KAFKA_FEATURES_PASSWORD
+      - name: AEGIS_WORKERS_CERT
+        secret: AEGIS_WORKERS_CERT
+      - name: AEGIS_WORKERS_KEY
+        secret: AEGIS_WORKERS_KEY
       - name: AEGIS_KAFKA_ADDR
         value: kafka:9092
       user: 65532
@@ -337,12 +397,16 @@ services:
     - name: indexer
       image: aegis-gateway
       env:
+      - name: AEGIS_CA_CERT
+        secret: AEGIS_CA_CERT
       - name: AEGIS_KAFKA_PASSWORD
         secret: AEGIS_KAFKA_INDEXER_PASSWORD
-      - name: AEGIS_OPENSEARCH_CA
-        secret: AEGIS_CA_CERT
       - name: AEGIS_OPENSEARCH_PASSWORD
         secret: AEGIS_OPENSEARCH_INDEXER_PASSWORD
+      - name: AEGIS_WORKERS_CERT
+        secret: AEGIS_WORKERS_CERT
+      - name: AEGIS_WORKERS_KEY
+        secret: AEGIS_WORKERS_KEY
       - name: AEGIS_KAFKA_ADDR
         value: kafka:9092
       - name: AEGIS_OPENSEARCH_URL
@@ -378,6 +442,8 @@ services:
     - name: topics
       image: aegis-gateway
       env:
+      - name: AEGIS_CA_CERT
+        secret: AEGIS_CA_CERT
       - name: AEGIS_KAFKA_PASSWORD
         secret: AEGIS_KAFKA_ADMIN_PASSWORD
       - name: AEGIS_KAFKA_ADDR
@@ -404,8 +470,14 @@ services:
       env:
       - name: AEGIS_INGEST_PASSWORD
         secret: AEGIS_INGEST_PASSWORD
+      - name: AEGIS_CA_CERT
+        secret: AEGIS_CA_CERT
       - name: AEGIS_KAFKA_PASSWORD
         secret: AEGIS_KAFKA_ML_PASSWORD
+      - name: AEGIS_WORKERS_CERT
+        secret: AEGIS_WORKERS_CERT
+      - name: AEGIS_WORKERS_KEY
+        secret: AEGIS_WORKERS_KEY
       - name: AEGIS_EVENTS_URL
         value: postgres://aegis_ingest:$(AEGIS_INGEST_PASSWORD)@postgres-rw/aegis
       - name: AEGIS_KAFKA_ADDR
@@ -438,6 +510,8 @@ services:
     - name: scanner
       image: aegis-scanner
       env:
+      - name: AEGIS_CA_CERT
+        secret: AEGIS_CA_CERT
       - name: AEGIS_SCANNER_TOKEN
         secret: AEGIS_SCANNER_TOKEN
       - name: AEGIS_ZAP_KEY
@@ -445,11 +519,11 @@ services:
       - name: AEGIS_CALLBACK_URL
         value: http://scanner:8099
       - name: AEGIS_CONTROL_URL
-        value: http://control-plane:8000
+        value: https://control-plane:8000
       - name: AEGIS_FORWARDER_ADDRESS
         value: 127.0.0.1
       - name: AEGIS_GATEWAY_URL
-        value: http://envoy:8080
+        value: https://envoy:8080
       - name: AEGIS_RESERVED_HOSTS
         value: envoy
       - name: AEGIS_UPSTREAM_NETWORKS
@@ -502,6 +576,12 @@ services:
         secret: AEGIS_KAFKA_ML_PASSWORD
       - name: AEGIS_KAFKA_PROCESSOR_PASSWORD
         secret: AEGIS_KAFKA_PROCESSOR_PASSWORD
+      - name: AEGIS_CA_CERT
+        secret: AEGIS_CA_CERT
+      - name: AEGIS_TLS_CERT
+        secret: AEGIS_KAFKA_CERT
+      - name: AEGIS_TLS_KEY
+        secret: AEGIS_KAFKA_KEY
       - name: CLUSTER_ID
         value: aegisLabCluster0000001
       - name: KAFKA_ADVERTISED_LISTENERS
@@ -526,7 +606,7 @@ services:
         value: org.apache.kafka.common.security.plain.PlainLoginModule required username="admin" password="$(AEGIS_KAFKA_ADMIN_PASSWORD)" user_admin="$(AEGIS_KAFKA_ADMIN_PASSWORD)" user_gateway="$(AEGIS_KAFKA_GATEWAY_PASSWORD)"
           user_processor="$(AEGIS_KAFKA_PROCESSOR_PASSWORD)" user_detector="$(AEGIS_KAFKA_DETECTOR_PASSWORD)" user_features="$(AEGIS_KAFKA_FEATURES_PASSWORD)" user_ml="$(AEGIS_KAFKA_ML_PASSWORD)" user_indexer="$(AEGIS_KAFKA_INDEXER_PASSWORD)";
       - name: KAFKA_LISTENER_SECURITY_PROTOCOL_MAP
-        value: CLIENT:SASL_PLAINTEXT,CONTROLLER:PLAINTEXT
+        value: CLIENT:SASL_SSL,CONTROLLER:PLAINTEXT
       - name: KAFKA_LOG_DIRS
         value: /var/lib/kafka/data
       - name: KAFKA_NODE_ID
@@ -541,6 +621,18 @@ services:
         value: PLAIN
       - name: KAFKA_SASL_MECHANISM_INTER_BROKER_PROTOCOL
         value: PLAIN
+      - name: KAFKA_SSL_ENABLED_PROTOCOLS
+        value: TLSv1.3,TLSv1.2
+      - name: KAFKA_SSL_ENDPOINT_IDENTIFICATION_ALGORITHM
+        value: https
+      - name: KAFKA_SSL_KEYSTORE_LOCATION
+        value: /tmp/tls/keystore.pem
+      - name: KAFKA_SSL_KEYSTORE_TYPE
+        value: PEM
+      - name: KAFKA_SSL_TRUSTSTORE_LOCATION
+        value: /tmp/tls/ca.pem
+      - name: KAFKA_SSL_TRUSTSTORE_TYPE
+        value: PEM
       - name: KAFKA_SUPER_USERS
         value: User:admin;User:ANONYMOUS
       user: 1000
@@ -548,6 +640,11 @@ services:
       resources:
         cpu: 250m
         memory: 768Mi
+      command:
+      - bash
+      - -c
+      - umask 077 && mkdir -p /tmp/tls && { printf %s "$$AEGIS_TLS_KEY" | base64 -d; printf %s "$$AEGIS_TLS_CERT" | base64 -d; } > /tmp/tls/keystore.pem && printf %s "$$AEGIS_CA_CERT" | base64 -d > /tmp/tls/ca.pem
+        && unset AEGIS_TLS_KEY && exec /__cacert_entrypoint.sh /etc/kafka/docker/run
       ports:
         client: 9092
       probe:
@@ -629,13 +726,25 @@ services:
     - name: redis
       image: redis
       env:
+      - name: AEGIS_CA_CERT
+        secret: AEGIS_CA_CERT
       - name: AEGIS_REDIS_PASSWORD
         secret: AEGIS_REDIS_PASSWORD
+      - name: AEGIS_TLS_CERT
+        secret: AEGIS_REDIS_CERT
+      - name: AEGIS_TLS_KEY
+        secret: AEGIS_REDIS_KEY
       user: 999
       readOnly: true
       resources:
         cpu: 50m
         memory: 256Mi
+      command:
+      - sh
+      - -c
+      - umask 077 && printf %s "$$AEGIS_TLS_CERT" | base64 -d > /tls/cert.pem && printf %s "$$AEGIS_TLS_KEY" | base64 -d > /tls/key.pem && printf %s "$$AEGIS_CA_CERT" | base64 -d > /tls/ca.pem && { [ "$$(id
+        -u)" != 0 ] || chown -R redis:redis /tls; } && unset AEGIS_TLS_KEY && exec docker-entrypoint.sh "$$@"
+      - redis
       args:
       - redis-server
       - --save
@@ -648,14 +757,32 @@ services:
       - volatile-ttl
       - --requirepass
       - ''
+      - --port
+      - '0'
+      - --tls-port
+      - '6379'
+      - --tls-cert-file
+      - /tls/cert.pem
+      - --tls-key-file
+      - /tls/key.pem
+      - --tls-ca-cert-file
+      - /tls/ca.pem
+      - --tls-auth-clients
+      - 'no'
+      - --tls-protocols
+      - TLSv1.2 TLSv1.3
       ports:
         redis: 6379
       probe:
         exec:
         - sh
         - -c
-        - redis-cli -a "$AEGIS_REDIS_PASSWORD" --no-auth-warning ping | grep -q PONG
-    volumes: {}
+        - redis-cli --tls --cacert /tls/ca.pem -a "$AEGIS_REDIS_PASSWORD" --no-auth-warning ping | grep -q PONG
+      mounts:
+      - name: tmp
+        path: /tls
+    volumes:
+      tmp: {}
     services:
       redis:
         redis: 6379
@@ -671,37 +798,51 @@ services:
     - name: keycloak
       image: aegis-keycloak
       env:
+      - name: AEGIS_CA_CERT
+        secret: AEGIS_CA_CERT
       - name: AEGIS_LAB_OTP_SECRET
         secret: AEGIS_LAB_OTP_SECRET
       - name: AEGIS_LAB_PASSWORD
         secret: AEGIS_LAB_PASSWORD
       - name: AEGIS_OIDC_CLIENT_SECRET
         secret: AEGIS_OIDC_CLIENT_SECRET
+      - name: AEGIS_TLS_CERT
+        secret: AEGIS_KEYCLOAK_CERT
+      - name: AEGIS_TLS_KEY
+        secret: AEGIS_KEYCLOAK_KEY
       - name: KC_BOOTSTRAP_ADMIN_PASSWORD
         secret: KEYCLOAK_ADMIN_PASSWORD
       - name: KC_DB_PASSWORD
         secret: KEYCLOAK_DB_PASSWORD
       - name: AEGIS_PUBLIC_URL
-        value: http://127.0.0.1:18000
+        value: https://127.0.0.1:18000
       - name: KC_BOOTSTRAP_ADMIN_USERNAME
         value: admin
       - name: KC_DB_URL
-        value: jdbc:postgresql://identity-db-rw/keycloak
+        value: jdbc:postgresql://identity-db-rw/keycloak?sslmode=verify-full&sslrootcert=/tmp/tls/ca.pem
       - name: KC_DB_USERNAME
         value: keycloak
       - name: KC_HOSTNAME
-        value: http://127.0.0.1:18081
+        value: https://127.0.0.1:18081
       - name: KC_HOSTNAME_BACKCHANNEL_DYNAMIC
         value: 'true'
-      - name: KC_HTTP_ENABLED
-        value: 'true'
+      - name: KC_HTTPS_CERTIFICATE_FILE
+        value: /tmp/tls/cert.pem
+      - name: KC_HTTPS_CERTIFICATE_KEY_FILE
+        value: /tmp/tls/key.pem
+      - name: KC_HTTPS_PROTOCOLS
+        value: TLSv1.3,TLSv1.2
+      - name: KC_HTTP_MANAGEMENT_SCHEME
+        value: http
+      - name: KC_TRUSTSTORE_PATHS
+        value: /tmp/tls/ca.pem
       user: 1000
       readOnly: false
       resources:
         cpu: 250m
         memory: 1Gi
       ports:
-        http: 8080
+        https: 8443
         management: 9000
       probe:
         exec:
@@ -711,7 +852,7 @@ services:
     volumes: {}
     services:
       keycloak:
-        http: 8080
+        https: 8443
         management: 9000
     headless: false
   issuer:
@@ -911,6 +1052,8 @@ services:
     - name: simulator
       image: aegis-lab
       env:
+      - name: AEGIS_CA_CERT
+        secret: AEGIS_CA_CERT
       - name: AEGIS_LAB_OTP_SECRET
         secret: AEGIS_LAB_OTP_SECRET
       - name: AEGIS_LAB_PASSWORD

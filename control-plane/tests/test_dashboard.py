@@ -40,6 +40,14 @@ async def test_the_page_has_a_strict_policy():
         assert built.status_code == 200 and "immutable" in built.headers["cache-control"]
 
 
+async def test_browsers_are_told_to_use_https_only():
+    # The tests run with the lab's public address, which is HTTPS.
+    assert settings.public_url.startswith("https://") and security.COOKIE.startswith("__Host-")
+    async with client() as c:
+        for path in ("/healthz", "/api/v1/nothing", "/"):
+            assert (await c.get(path)).headers["strict-transport-security"] == "max-age=31536000"
+
+
 async def test_the_api_is_never_answered_with_the_page():
     async with client() as c:
         for path in ("/api/v1/nothing", "/internal/v1/nothing", "/assets/missing.js", "/api/v2/x"):

@@ -10,6 +10,8 @@ Each model is loaded from the registry and checked against its SHA-256 every
 time; a model whose bytes do not match is refused.
 """
 
+import base64
+import functools
 import hashlib
 import http.client
 import json
@@ -17,7 +19,9 @@ import logging
 import math
 import os
 import signal
+import ssl
 import sys
+import tempfile
 import time
 from collections import deque
 from dataclasses import dataclass, field
@@ -206,7 +210,10 @@ class Worker:
 
     def connect(self) -> psycopg.Connection:
         if self.db is None or self.db.closed:
-            self.db = psycopg.connect(self.db_url, autocommit=False, connect_timeout=5)
+            # TLS only, the lab authority only, and the server's name checked.
+            self.db = psycopg.connect(
+                self.db_url, autocommit=False, connect_timeout=5, sslmode="verify-full", sslrootcert=ca_file()
+            )
         return self.db
 
     def refresh(self) -> None:
@@ -287,18 +294,36 @@ class Worker:
         self.consumer.close()
 
 
+def written(value: str) -> str:
+    """A base64 PEM value as a private temporary file, for libraries that read only files."""
+    with tempfile.NamedTemporaryFile("wb", suffix=".pem", delete=False) as f:
+        f.write(base64.b64decode(value))
+    return f.name
+
+
+@functools.cache
+def ca_file() -> str:
+    """The lab authority as a file, for libpq."""
+    return written(os.environ["AEGIS_CA_CERT"])
+
+
 def consumer():
     from confluent_kafka import Consumer
 
     return Consumer({
-        "bootstrap.servers": os.environ["AEGIS_KAFKA_ADDR"], "security.protocol": "SASL_PLAINTEXT",
+        "bootstrap.servers": os.environ["AEGIS_KAFKA_ADDR"], "security.protocol": "SASL_SSL",
+        "ssl.ca.pem": base64.b64decode(os.environ["AEGIS_CA_CERT"]).decode(),
+        "ssl.endpoint.identification.algorithm": "https",
         "sasl.mechanisms": "PLAIN", "sasl.username": "ml", "sasl.password": os.environ["AEGIS_KAFKA_PASSWORD"],
         "group.id": "ml", "enable.auto.commit": False, "auto.offset.reset": "latest", "client.id": "ml",
     })  # fmt: skip
 
 
 def healthcheck() -> int:
-    connection = http.client.HTTPConnection("127.0.0.1", PORT, timeout=1)
+    secure = ssl.create_default_context(cadata=base64.b64decode(os.environ["AEGIS_CA_CERT"]).decode())
+    # The context verifies the certificate against the lab authority and checks the name.
+    # nosemgrep: python.lang.security.audit.httpsconnection-detected.httpsconnection-detected
+    connection = http.client.HTTPSConnection("127.0.0.1", PORT, timeout=1, context=secure)
     try:
         connection.request("GET", "/metrics")
         return 0 if b"aegis_ml_ready 1.0" in connection.getresponse().read() else 1
@@ -312,7 +337,9 @@ def main() -> None:
     if sys.argv[1:] == ["healthcheck"]:
         sys.exit(healthcheck())
     logging.basicConfig(level=logging.INFO, format='{"level":"%(levelname)s","msg":"%(message)s"}')
-    start_http_server(PORT)
+    # Metrics over TLS only; the server reads its certificate from files.
+    certfile, keyfile = (written(os.environ.pop(f"AEGIS_WORKERS_{part}")) for part in ("CERT", "KEY"))
+    start_http_server(PORT, certfile=certfile, keyfile=keyfile)
     c = consumer()
     c.subscribe([TOPIC])
     w = Worker(os.environ["AEGIS_EVENTS_URL"], c)

@@ -116,7 +116,7 @@ func TestWithOpenSearch(t *testing.T) {
 
 // tester logs in as the integration tests' user, which may touch only test-*.
 func tester(t *testing.T, url, prefix string) *Indexer {
-	ca, err := base64.StdEncoding.DecodeString(os.Getenv("TEST_OPENSEARCH_CA"))
+	ca, err := base64.StdEncoding.DecodeString(os.Getenv("TEST_CA"))
 	if err != nil {
 		t.Fatal(err)
 	}

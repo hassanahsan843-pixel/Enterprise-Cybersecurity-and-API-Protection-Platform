@@ -10,7 +10,7 @@ import { Counter, Rate, Trend } from "k6/metrics";
 const SCALE = Number(__ENV.SCALE || 1); // 1 = about 1,000 requests a second
 const DURATION = __ENV.DURATION || "60s";
 const USERS = 1000;
-const API = "http://envoy:8080/api/v1";
+const API = "https://envoy:8080/api/v1";
 const BANK = { Host: "bank-a.lab.test" };
 
 const attacksAllowed = new Counter("attacks_allowed");

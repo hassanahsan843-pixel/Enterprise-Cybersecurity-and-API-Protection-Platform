@@ -11,6 +11,7 @@ import httpx
 import jwt
 from cryptography.fernet import Fernet, InvalidToken
 
+from app import tls
 from app.config import settings
 
 ENDPOINT = "/protocol/openid-connect"
@@ -56,7 +57,7 @@ class SigningKeys:
             if (kid not in self._keys or now - self._fetched > 300) and now - self._tried > 5:
                 self._tried = now
                 try:
-                    async with httpx.AsyncClient(timeout=3) as client:
+                    async with httpx.AsyncClient(timeout=3, verify=tls.context()) as client:
                         reply = await client.get(f"{settings.oidc_internal}{ENDPOINT}/certs")
                     found = jwt.PyJWKSet.from_dict(reply.raise_for_status().json()).keys
                     self._keys = {k.key_id: k for k in found if k.key_id}
@@ -96,7 +97,7 @@ async def verify(token: str, kind: str) -> dict:
 async def post(path: str, data: dict) -> httpx.Response:
     data = {"client_id": settings.oidc_client, "client_secret": settings.oidc_client_secret, **data}
     try:
-        async with httpx.AsyncClient(timeout=5) as client:
+        async with httpx.AsyncClient(timeout=5, verify=tls.context()) as client:
             reply = await client.post(f"{settings.oidc_internal}{ENDPOINT}/{path}", data=data)
     except httpx.HTTPError:
         raise Unavailable from None

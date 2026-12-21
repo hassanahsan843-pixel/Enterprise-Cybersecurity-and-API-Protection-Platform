@@ -33,10 +33,10 @@ class Settings:
     gateway_admin_url: str = os.environ["AEGIS_GATEWAY_ADMIN_URL"]
     # Search (G6b). Empty: search answers 503 and everything else works.
     opensearch_url: str = os.environ.get("AEGIS_OPENSEARCH_URL", "")
-    # Its login, and the only authority trusted for its certificate (PEM in base64).
     opensearch_user: str = os.environ.get("AEGIS_OPENSEARCH_USER", "")
     opensearch_password: str = os.environ.get("AEGIS_OPENSEARCH_PASSWORD", "")
-    opensearch_ca: str = os.environ.get("AEGIS_OPENSEARCH_CA", "")
+    # The only authority trusted for any certificate (PEM in base64; app/tls.py).
+    ca_cert: str = os.environ.get("AEGIS_CA_CERT", "")
     search_prefix: str = os.environ.get("AEGIS_SEARCH_PREFIX", "events")
 
 

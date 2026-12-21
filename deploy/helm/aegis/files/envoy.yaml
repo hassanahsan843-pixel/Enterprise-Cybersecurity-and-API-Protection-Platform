@@ -24,7 +24,16 @@ static_resources:
       address: { socket_address: { address: 0.0.0.0, port_value: 8080 } }
       per_connection_buffer_limit_bytes: 131072
       filter_chains:
-        - filters:
+        # TLS only: there is no plaintext listener for clients.
+        - transport_socket:
+            name: envoy.transport_sockets.tls
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext
+              common_tls_context:
+                tls_params: { tls_minimum_protocol_version: TLSv1_2 }
+                alpn_protocols: [h2, http/1.1]
+                tls_certificates: [{ certificate_chain: { filename: /tls/cert.pem }, private_key: { filename: /tls/key.pem } }]
+          filters:
             - name: envoy.filters.network.http_connection_manager
               typed_config:
                 "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
@@ -75,6 +84,12 @@ static_resources:
                           - remove: x-aegis-upstream
                           - remove: x-aegis-decision
                           - remove: x-aegis-assertion
+                        # Clients come back over HTTPS only, for a year; on every answer,
+                        # the gateway's refusals included.
+                        response_mutations:
+                          - append:
+                              header: { key: strict-transport-security, value: max-age=31536000 }
+                              append_action: OVERWRITE_IF_EXISTS_OR_ADD
                   - name: envoy.filters.http.ext_proc
                     typed_config:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor
@@ -179,6 +194,18 @@ static_resources:
           healthy_threshold: 1
           grpc_health_check: {}
       common_lb_config: { ignore_new_hosts_until_first_hc: true }
+      # TLS to the gateways, which must show the lab authority's certificate for "gateway".
+      transport_socket:
+        name: envoy.transport_sockets.tls
+        typed_config:
+          "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+          sni: gateway
+          common_tls_context:
+            tls_params: { tls_minimum_protocol_version: TLSv1_2 }
+            alpn_protocols: [h2]
+            validation_context:
+              trusted_ca: { filename: /tls/ca.pem }
+              match_typed_subject_alt_names: [{ san_type: DNS, matcher: { exact: gateway } }]
       outlier_detection: { consecutive_gateway_failure: 3, interval: 1s, base_ejection_time: 5s, max_ejection_percent: 50 }
       load_assignment:
         cluster_name: gateway

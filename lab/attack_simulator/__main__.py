@@ -83,6 +83,14 @@ def attack_once(s: dict, desk: dict[str, httpx.Client]) -> None:
     report(s["name"], problems, f"{reply.status_code} {s['reason']}")
 
 
+def edge(timeout: float) -> socket.socket:
+    """A raw connection to the gateway, inside TLS as every client's is: what is
+    sent after the handshake is exactly the bytes given."""
+    return login.SECURE.wrap_socket(
+        socket.create_connection(("envoy", 8080), timeout), server_hostname="envoy"
+    )
+
+
 def protocol_attacks(desk: dict[str, httpx.Client]) -> None:
     """Requests no HTTP library would send. Envoy refuses them before the gateway."""
     host = "Host: bank-a.lab.test\r\n"
@@ -104,7 +112,7 @@ def protocol_attacks(desk: dict[str, httpx.Client]) -> None:
 
     for name, payload in cases.items():
         before, events = seen("bank-a-customer"), logged()
-        with socket.create_connection(("envoy", 8080), 5) as s:
+        with edge(5) as s:
             s.settimeout(5)
             s.sendall(payload.encode())
             reply = s.recv(200)
@@ -122,7 +130,7 @@ def abandoned_upload(desk: dict[str, httpx.Client]) -> None:
     auth = identity("customer-100", sub=f"gone-{uuid4()}")["Authorization"]
     head = f"POST /api/v1/payments HTTP/1.1\r\nHost: bank-a.lab.test\r\nAuthorization: {auth}\r\n"
     before = seen("bank-a-customer")
-    with socket.create_connection(("envoy", 8080), 5) as s:
+    with edge(5) as s:
         s.sendall(f"{head}Content-Type: application/json\r\nContent-Length: 50\r\n\r\n{{".encode())
         time.sleep(0.5)
 
@@ -164,7 +172,7 @@ def shared_rate_limit(desk: dict[str, httpx.Client]) -> None:
 
     def pay(_):
         # A new connection each time spreads requests over both replicas.
-        return httpx.post(f"{GATEWAY}/api/v1/payments", json=body, headers=headers, timeout=10)
+        return http.post(f"{GATEWAY}/api/v1/payments", json=body, headers=headers, timeout=10)
 
     before = seen("bank-a-customer")
     with ThreadPoolExecutor(20) as pool:
@@ -216,12 +224,12 @@ def operator_login() -> None:
     """Attacks on the login, through the real identity provider."""
     good = login.Browser()
     callback = good.sign_in("bank-a-analyst")
-    cookie = good.http.cookies.get("aegis_login")
+    cookie = good.http.cookies.get("__Host-aegis-login")
     page = good.open(callback)  # ends on the dashboard's page
     me = good.open(f"{login.CONTROL}/auth/me") if page.status_code == 200 else page
     codes = {}
     late = login.Browser()
-    late.http.cookies.set("aegis_login", cookie)
+    late.http.cookies.set("__Host-aegis-login", cookie)
     codes["code used twice"] = late.open(callback).status_code
     codes["code in another browser"] = (
         login.Browser().open(login.Browser().sign_in("bank-a-admin")).status_code
@@ -286,7 +294,7 @@ def operator_boundaries() -> None:
             422,
         ),
         "register a backend": (admin.post("/platform/upstreams", json={}), 403),
-        "bank token": (httpx.get(f"{admin.base_url}policies", headers=identity("bank-admin")), 401),
+        "bank token": (http.get(f"{admin.base_url}policies", headers=identity("bank-admin")), 401),
     }
     problems += [f"{n}: {r.status_code}" for n, (r, want) in attempts.items() if r.status_code != want]
     reviewer = operator("bank-a-reviewer")
@@ -307,7 +315,7 @@ def revocation() -> None:
     other = BANK_A | identity("customer-100", sub=sub, jti=str(uuid4()))
 
     def uses(headers: dict) -> set[int]:
-        return {httpx.get(path, headers=headers, timeout=10).status_code for _ in range(8)}
+        return {http.get(path, headers=headers, timeout=10).status_code for _ in range(8)}
 
     def revoke(kind: str, value: str, victim: dict) -> float:
         began = time.monotonic()
@@ -651,7 +659,7 @@ def business_flows(desk: dict[str, httpx.Client]) -> None:
 
     def pay(me: dict, amount: int = 1, to: str = "acc-1001") -> httpx.Response:
         body = PAYMENT | {"amount": amount, "to_account": to}
-        return httpx.post(GATEWAY + url, headers=BANK_A | me, json=body, timeout=10)
+        return http.post(GATEWAY + url, headers=BANK_A | me, json=body, timeout=10)
 
     me, problems = identity("customer-200", sub=f"mule-{run}"), []
     codes = [pay(me, to=f"acc-{2000 + n}").status_code for n in range(6)]
@@ -919,7 +927,7 @@ def outage_requests(case: str, run: str) -> None:
 
     def read(account: str) -> tuple[int, float]:
         began = time.monotonic()
-        code = httpx.get(f"{GATEWAY}/api/v1/accounts/{account}", headers=me, timeout=10).status_code
+        code = http.get(f"{GATEWAY}/api/v1/accounts/{account}", headers=me, timeout=10).status_code
         return code, time.monotonic() - began
 
     denied = [read("acc-1001") for _ in range(DENIED)]
@@ -966,7 +974,7 @@ def disk_full(run: str) -> None:
     me = BANK_A | identity("customer-200", sub=f"disk-{run}")
     began, codes = time.monotonic(), set()
     for _ in range(400):
-        codes.add(httpx.get(f"{GATEWAY}/api/v1/accounts/acc-1001", headers=me, timeout=10).status_code)
+        codes.add(http.get(f"{GATEWAY}/api/v1/accounts/acc-1001", headers=me, timeout=10).status_code)
     each = (time.monotonic() - began) / 400
     problems = [] if codes == {403} else [f"answers {codes}"]
     if each > 0.1:
@@ -985,7 +993,7 @@ def disk_full(run: str) -> None:
 
 def reachable(address: str) -> bool:
     try:
-        httpx.get(address, timeout=2)
+        http.get(address, timeout=2)
     except httpx.TransportError:
         return False
     return True
@@ -1090,7 +1098,7 @@ def degraded(case: str) -> None:
         print("READY", flush=True)
         wait_until(lambda: not reachable(login.PROVIDER), 60, "the identity provider to stop")
         expect("a signed-in operator keeps working", analyst.get("/alerts").status_code, 200)
-        fresh = httpx.Client(base_url=login.CONTROL, timeout=10)
+        fresh = httpx.Client(base_url=login.CONTROL, timeout=10, verify=login.SECURE)
         begun = fresh.get("/auth/login")
         state = httpx.URL(begun.headers["location"]).params["state"]
         finish = fresh.get("/auth/callback", params={"state": state, "code": "anything"}).status_code
@@ -1101,9 +1109,11 @@ def degraded(case: str) -> None:
         expect("allowed request still works", read("acc-1002", me), 200)
         expect("authorization still enforced", read("acc-1001", me), 403)
         expect("critical route still works", pay(), 201, 429)
-        console = httpx.Client(base_url=login.CONTROL, timeout=10, cookies={"aegis_session": "unknown"})
+        console = httpx.Client(
+            base_url=login.CONTROL, timeout=10, cookies={"__Host-aegis": "unknown"}, verify=login.SECURE
+        )
         expect("the console says it is unavailable", console.get("/alerts").status_code, 503)
-        ready = httpx.get(login.CONTROL.removesuffix("/api/v1") + "/readyz", timeout=10).status_code
+        ready = http.get(login.CONTROL.removesuffix("/api/v1") + "/readyz", timeout=10).status_code
         expect("the control plane reports not ready", ready, 503)
     elif case == "recovered":
         wait_until(lambda: read("acc-1002", me) == 200 and pay() in (201, 429), 40, "recovery")

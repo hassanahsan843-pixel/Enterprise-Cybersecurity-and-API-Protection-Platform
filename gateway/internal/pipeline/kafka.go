@@ -4,6 +4,7 @@ package pipeline
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"github.com/twmb/franz-go/pkg/sasl/plain"
 
 	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/events"
+	"github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/gateway/internal/labtls"
 )
 
 // Topics used by one pipeline. Tests use their own.
@@ -36,13 +38,22 @@ func Connect(user string, opts ...kgo.Opt) (*kgo.Client, error) {
 	if address == "" || password == "" {
 		return nil, errors.New("AEGIS_KAFKA_ADDR and AEGIS_KAFKA_PASSWORD are required")
 	}
-	return Dial(address, user, password, opts...)
+	secure, err := labtls.ClientFromEnv()
+	if err != nil {
+		return nil, fmt.Errorf("kafka: %w", err)
+	}
+	return Dial(address, user, password, secure, opts...)
 }
 
-// Dial is Connect with everything given.
-func Dial(address, user, password string, opts ...kgo.Opt) (*kgo.Client, error) {
+// Dial is Connect with everything given. The password only ever travels inside
+// TLS: there is no plaintext listener to send it to.
+func Dial(address, user, password string, secure *tls.Config, opts ...kgo.Opt) (*kgo.Client, error) {
+	if secure == nil {
+		return nil, errors.New("kafka: TLS settings are required")
+	}
 	return kgo.NewClient(append([]kgo.Opt{
-		kgo.SeedBrokers(address), kgo.ClientID(user), kgo.SASL(plain.Auth{User: user, Pass: password}.AsMechanism()),
+		kgo.SeedBrokers(address), kgo.ClientID(user), kgo.DialTLSConfig(secure.Clone()),
+		kgo.SASL(plain.Auth{User: user, Pass: password}.AsMechanism()),
 		kgo.RequiredAcks(kgo.AllISRAcks()),
 		// Consumers recognise duplicates, so the broker does not have to. This
 		// lets a delivery be given up at any time.

@@ -4,7 +4,7 @@ import os
 from uuid import UUID
 
 import pytest
-from app import db
+from app import db, tls
 from app.bundle import build
 from app.tables import approvals, policies, versions
 from sqlalchemy import NullPool, func, insert, select, text, update
@@ -119,7 +119,7 @@ async def test_bundle_numbers_only_grow(admin):
 async def owner():
     """The most powerful database account, as an intruder might have."""
     url = os.environ["AEGIS_MIGRATION_URL"].replace("+psycopg", "+asyncpg")
-    engine = create_async_engine(url, poolclass=NullPool)
+    engine = create_async_engine(url, poolclass=NullPool, connect_args={"ssl": tls.context()})
     async with engine.begin() as c:
         await c.execute(text("ALTER TABLE audit_logs NO FORCE ROW LEVEL SECURITY"))
     yield engine

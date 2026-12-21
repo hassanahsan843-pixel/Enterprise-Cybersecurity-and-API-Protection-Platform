@@ -7,9 +7,9 @@ fires: [runbooks](runbooks.md).
 
 | Address | Service |
 |---|---|
-| `http://127.0.0.1:18300` | Grafana: user `admin`, password `GRAFANA_ADMIN_PASSWORD` in `.env`. Opens on the objectives dashboard |
-| `http://127.0.0.1:18090` | Prometheus: targets, rules, alerts |
-| `http://127.0.0.1:18093` | Alertmanager: what is firing, grouped and inhibited |
+| `https://127.0.0.1:18300` | Grafana: user `admin`, password `GRAFANA_ADMIN_PASSWORD` in `.env`. Opens on the objectives dashboard |
+| `https://127.0.0.1:18090` | Prometheus: targets, rules, alerts |
+| `https://127.0.0.1:18093` | Alertmanager: what is firing, grouped and inhibited |
 
 ## Service objectives
 

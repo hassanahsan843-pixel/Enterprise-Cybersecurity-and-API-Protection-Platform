@@ -13,6 +13,8 @@ import json
 import os
 import re
 import shutil
+import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -255,9 +257,25 @@ for seed in sys.stdin.read().split():
 
 
 # A lab certificate authority and a certificate for each TLS server, by host name.
-TLS_HOSTS = ("opensearch", "offsite")
+# Every server with a certificate from the lab authority, and the other names it
+# answers to. Kubernetes reaches the databases through the operator's services,
+# which its own checks also expect in the certificate.
+_CNPG = [
+    f"{{}}-{s}{d}"
+    for s in ("rw", "r", "ro")
+    for d in ("", ".aegis", ".aegis.svc", ".aegis.svc.cluster.local")
+]
+TLS_HOSTS = {
+    "opensearch": [], "offsite": [], "redis": [], "kafka": [], "keycloak": [], "control-plane": [],
+    # The edge answers for the tenants' names; clients that check those against its certificate need them.
+    "envoy": ["*.lab.test"], "gateway": [], "postgres": [n.format("postgres") for n in _CNPG],
+    "identity-db": [n.format("identity-db") for n in _CNPG],
+    # The workers' metrics endpoints share one certificate, as do the monitoring services.
+    "workers": ["processor", "detector", "featurizer", "indexer", "ml-worker"],
+    "monitoring": ["prometheus", "alertmanager", "grafana"],
+}  # fmt: skip
 TLS_NAMES = {"AEGIS_CA_CERT", "AEGIS_CA_KEY"} | {
-    f"AEGIS_{h.upper()}_{p}" for h in TLS_HOSTS for p in ("CERT", "KEY")
+    f"AEGIS_{h.upper().replace('-', '_')}_{p}" for h in TLS_HOSTS for p in ("CERT", "KEY")
 }
 ISSUE_CERTIFICATES = """
 import base64, datetime, ipaddress, json, sys
@@ -300,12 +318,12 @@ if fresh:
 else:
     ca_key = serialization.load_pem_private_key(base64.b64decode(have["AEGIS_CA_KEY"]), None)
     ca = x509.load_pem_x509_certificate(base64.b64decode(have["AEGIS_CA_CERT"]))
-for host in hosts:
-    prefix = f"AEGIS_{host.upper()}_"
+for host, extra in hosts.items():
+    prefix = f"AEGIS_{host.upper().replace('-', '_')}_"
     if not fresh and {prefix + "CERT", prefix + "KEY"} <= have.keys():
         continue
     key = ec.generate_private_key(ec.SECP256R1())
-    names = [x509.DNSName(host), x509.DNSName("localhost"), x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]
+    names = [x509.DNSName(n) for n in [host, *extra, "localhost"]] + [x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]
     cert = (
         x509.CertificateBuilder().subject_name(name(host)).issuer_name(ca.subject)
         .public_key(key.public_key()).serial_number(x509.random_serial_number())
@@ -320,6 +338,14 @@ for host in hosts:
     out[prefix + "CERT"], out[prefix + "KEY"] = pem(cert.public_bytes(serialization.Encoding.PEM)), private(key)
 print(json.dumps(out))
 """
+
+
+def lab_tls() -> ssl.SSLContext:
+    """Client settings for the platform's published ports: the lab authority only."""
+    ca = dict(re.findall(r"^(\w+)=(.+)$", (ROOT / ".env").read_text(encoding="utf-8"), re.MULTILINE))[
+        "AEGIS_CA_CERT"
+    ]
+    return ssl.create_default_context(cadata=base64.b64decode(ca).decode())
 
 
 def env() -> None:
@@ -401,11 +427,11 @@ def unit() -> None:
     )
     for user in ("ADMIN", "GATEWAY", "PROCESSOR", "DETECTOR", "FEATURES"):
         os.environ[f"TEST_KAFKA_{user}"] = secret[f"AEGIS_KAFKA_{user}_PASSWORD"]
-    os.environ["TEST_OPENSEARCH_CA"] = secret["AEGIS_CA_CERT"]
+    os.environ["TEST_CA"] = secret["AEGIS_CA_CERT"]
     os.environ["TEST_OPENSEARCH_PASSWORD"] = secret["AEGIS_OPENSEARCH_TEST_PASSWORD"]
     run(
         "docker", "run", "--rm", "--network", "aegis_core", "--network", "aegis_events", "--network", "aegis_search",
-        "-e", "TEST_OPENSEARCH_URL=https://opensearch:9200", "-e", "TEST_OPENSEARCH_CA", "-e", "TEST_OPENSEARCH_PASSWORD",
+        "-e", "TEST_OPENSEARCH_URL=https://opensearch:9200", "-e", "TEST_CA", "-e", "TEST_OPENSEARCH_PASSWORD",
         "-e", "TEST_KAFKA_ADDR=kafka:9092", "-e", "TEST_KAFKA_ADMIN", "-e", "TEST_KAFKA_GATEWAY",
         "-e", "TEST_KAFKA_PROCESSOR", "-e", "TEST_KAFKA_DETECTOR", "-e", "TEST_KAFKA_FEATURES", "-e", "TEST_PLATFORM_URL", "-v", f"{ROOT / 'gateway'}:/src", "-w", "/src",
         "-v", "aegis-gocache:/go", "-e", "GOCACHE=/go/cache", "-e", "GOFLAGS=-tags=no_fs_access", "-e", "TEST_REDIS_ADDR=redis:6379",
@@ -426,7 +452,7 @@ def open_(host, port):
         return False
 must = [("kafka", 9092), ("postgres", 5432)]
 never = [("gateway", 9001), ("gateway", 9002), ("redis", 6379), ("envoy", 8080), ("control-plane", 8000),
-         ("keycloak", 8080), ("1.1.1.1", 443)]
+         ("keycloak", 8443), ("1.1.1.1", 443)]
 problems = [f"cannot reach {h}:{p}" for h, p in must if not open_(h, p)]
 problems += [f"reaches {h}:{p}" for h, p in never if open_(h, p)]
 print(("FAIL  " if problems else "PASS  ") + "the scoring worker reaches only Kafka and the database " + "; ".join(problems))
@@ -443,12 +469,62 @@ def open_(host, port):
     except OSError:
         return False
 closed = [("postgres", 5432), ("redis", 6379), ("kafka", 9092), ("gateway", 9002), ("gateway", 9001),
-          ("keycloak", 8080), ("identity-db", 5432), ("1.1.1.1", 443)]
+          ("keycloak", 8443), ("identity-db", 5432), ("1.1.1.1", 443)]
 bad = [h for h, p in closed if open_(h, p)]
 bad += [h for h, p in (("control-plane", 8000), ("bank-a-customer", 8000)) if not open_(h, p)]
 print("FAIL" if bad else "PASS", " the scanner reaches only the control plane and backends", *bad)
 raise SystemExit(bool(bad))
 """
+
+
+PUBLISHED = {18080: "gateway", 18000: "console", 18081: "identity provider", 18090: "Prometheus",
+             18093: "Alertmanager", 18300: "Grafana"}  # fmt: skip
+
+
+def edge_tls() -> None:
+    """Every published port: TLS 1.2 or later with the lab authority's certificate for
+    127.0.0.1; no answer to plain HTTP or to TLS 1.1."""
+    bad = []
+    for port, name in PUBLISHED.items():
+        try:
+            with (
+                socket.create_connection(("127.0.0.1", port), 5) as raw,
+                lab_tls().wrap_socket(raw, server_hostname="127.0.0.1") as s,
+            ):
+                if s.version() not in ("TLSv1.2", "TLSv1.3"):
+                    bad.append(f"{name}: {s.version()}")
+        except (OSError, ssl.SSLError) as e:
+            bad.append(f"{name}: no TLS with the lab authority ({e})")
+        # OpenSSL itself would refuse TLS 1.1 at its default level: lowered, so the server decides.
+        old = lab_tls()
+        old.set_ciphers("DEFAULT:@SECLEVEL=0")
+        old.minimum_version = old.maximum_version = ssl.TLSVersion.TLSv1_1
+        try:
+            with (
+                socket.create_connection(("127.0.0.1", port), 5) as raw,
+                old.wrap_socket(raw, server_hostname="127.0.0.1"),
+            ):
+                bad.append(f"{name}: accepted TLS 1.1")
+        except (OSError, ssl.SSLError):
+            pass
+        with socket.create_connection(("127.0.0.1", port), 5) as raw:
+            raw.settimeout(5)
+            raw.sendall(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+            try:
+                reply = raw.recv(64)
+            except OSError:
+                reply = b""
+            # Either nothing, or a refusal: never a page or a redirect over plaintext.
+            if reply and not reply.startswith(b"HTTP/1.1 400") and not reply.startswith(b"HTTP/1.0 400"):
+                bad.append(f"{name}: answered plain HTTP with {reply[:20]!r}")
+    print(
+        "FAIL" if bad else "PASS",
+        " every published port is TLS only, with the lab's certificate",
+        *bad,
+        flush=True,
+    )
+    if bad:
+        sys.exit(1)
 
 
 def zap() -> None:
@@ -475,6 +551,7 @@ def attack() -> None:
     if published != {("127.0.0.1", port) for port in ("18000", "18080", "18081", "18090", "18093", "18300")}:
         sys.exit(f"attack: unexpected published ports {published}")
     print("PASS  only the edge, the control plane and the login are published, on 127.0.0.1", flush=True)
+    edge_tls()
     # The whole attack suite with machine learning stopped: enforcement must not need it.
     run("docker", "compose", "stop", "featurizer", "ml-worker")
     simulate("attack")
@@ -719,11 +796,27 @@ def restore_drill() -> None:
     assert ticker.stdin
     ticker.stdin.write("INSERT INTO restore_drill_ticks VALUES (clock_timestamp()) \\watch 0.5\n")
     ticker.stdin.flush()
+    ticks_from = time.time()
     traffic = ["docker", "compose", "run", "--rm", "--no-deps", "-e", "RATE=50", "-e", "DURATION=300s"]
     traffic += ["-e", "ONLY=gateway", "load", "/scripts/gateway.js"]
     print("+", " ".join(traffic), "(in the background)", flush=True)
     with subprocess.Popen(traffic, cwd=ROOT, stdout=subprocess.DEVNULL) as load:
         time.sleep(75)  # longer than archive_timeout, so the second incident is archived
+        # The loss is measured from heartbeats that reached the off-site copy: wait for a WAL
+        # segment written after they began, then for a copy that started after it (the second
+        # one to finish). A fixed wait sometimes ended before any heartbeat had left.
+        deadline = time.monotonic() + 240
+        while int(in_postgres("stat -c %Y $(ls -t /backup/wal/* | head -1)")) <= ticks_from:
+            if time.monotonic() > deadline:
+                sys.exit("restore drill: no WAL archived since the heartbeats began")
+            time.sleep(2)
+        seen, copies = shipped(), 0
+        while copies < 2:
+            if time.monotonic() > deadline:
+                sys.exit("restore drill: the off-site copy did not run twice in time")
+            time.sleep(2)
+            if (now := shipped()) != seen:
+                seen, copies = now, copies + 1
         archived = in_postgres("ls /backup/wal | grep -vc history")
         print(f"{archived} WAL segments archived; losing the database and its local backups now", flush=True)
         lost_at = time.time()
@@ -809,8 +902,9 @@ def dotenv() -> dict[str, str]:
 
 
 def firing() -> set[tuple[str, str]]:
-    # Alertmanager's port on this machine, and nothing else.
-    connection = http.client.HTTPConnection("127.0.0.1", 18093, timeout=5)
+    # Alertmanager's port on this machine, and nothing else, verified against the lab authority.
+    # nosemgrep: python.lang.security.audit.httpsconnection-detected.httpsconnection-detected
+    connection = http.client.HTTPSConnection("127.0.0.1", 18093, timeout=5, context=lab_tls())
     try:
         connection.request("GET", "/api/v2/alerts?active=true&silenced=false&inhibited=false")
         alerts = json.load(connection.getresponse())
@@ -973,7 +1067,8 @@ def kube_deploy() -> None:
 
 def release(*extra: str, check: bool = True) -> int:
     """Install or upgrade the release from deploy/out/images.json."""
-    secrets = dotenv()
+    # The authority's key stays on this machine: whoever holds it can stand in for any service.
+    secrets = {k: v for k, v in dotenv().items() if k != "AEGIS_CA_KEY"}
     namespace = {
         "apiVersion": "v1", "kind": "Namespace",
         "metadata": {"name": "aegis", "labels": {
@@ -991,6 +1086,16 @@ def release(*extra: str, check: bool = True) -> int:
                "metadata": {"name": name, "namespace": "aegis", "labels": {"cnpg.io/reload": "true"}},
                "stringData": {"username": user, "password": secrets[passwords[user]]}}
               for name, user in roles.items()]  # fmt: skip
+    # The databases' certificates and the authority that signed them, for the operator.
+    pem = {k: base64.b64decode(secrets[k]).decode() for k in
+           ("AEGIS_CA_CERT", "AEGIS_POSTGRES_CERT", "AEGIS_POSTGRES_KEY", "AEGIS_IDENTITY_DB_CERT", "AEGIS_IDENTITY_DB_KEY")}  # fmt: skip
+    items += [{"apiVersion": "v1", "kind": "Secret", "type": "kubernetes.io/tls",
+               "metadata": {"name": f"{db}-server-tls", "namespace": "aegis", "labels": {"cnpg.io/reload": "true"}},
+               "stringData": {"tls.crt": pem[f"AEGIS_{env}_CERT"], "tls.key": pem[f"AEGIS_{env}_KEY"]}}
+              for db, env in (("postgres", "POSTGRES"), ("identity-db", "IDENTITY_DB"))]  # fmt: skip
+    items.append({"apiVersion": "v1", "kind": "Secret", "type": "Opaque",
+                  "metadata": {"name": "lab-ca", "namespace": "aegis", "labels": {"cnpg.io/reload": "true"}},
+                  "stringData": {"ca.crt": pem["AEGIS_CA_CERT"]}})  # fmt: skip
     kubectl("apply", "-f", "-", stdin=json.dumps({"apiVersion": "v1", "kind": "List", "items": items}))
     backends = kubectl("get", "nodes", "-l", "aegis.io/pool=backends", "-o", "jsonpath={.items[0].spec.podCIDR}",
                        capture=True).strip()  # fmt: skip
@@ -1060,12 +1165,13 @@ def kube_rollback() -> None:
 
 
 WATCH = """
-import json, time, urllib.error, urllib.request
+import base64, json, os, ssl, time, urllib.error, urllib.request
+secure = ssl.create_default_context(cadata=base64.b64decode(os.environ["AEGIS_CA_CERT"]).decode())
 sent = failed = 0; first = said = time.monotonic()
 while time.monotonic() - first < float(__import__("os").environ["SECONDS_"]):
     sent += 1
     try:
-        urllib.request.urlopen(urllib.request.Request("http://envoy:8080/", headers={"Host": "bank-a.example"}), timeout=2)
+        urllib.request.urlopen(urllib.request.Request("https://envoy:8080/", headers={"Host": "bank-a.example"}), timeout=2, context=secure)
     except urllib.error.HTTPError as e:
         failed += e.code >= 500
     except Exception:
@@ -1088,7 +1194,8 @@ def watcher(seconds: int = 900) -> str:
             "securityContext": {"runAsNonRoot": True, "seccompProfile": {"type": "RuntimeDefault"}},
             "containers": [{
                 "name": "watch", "image": images["aegis-lab"], "command": ["python", "-c", WATCH],
-                "env": [{"name": "SECONDS_", "value": str(seconds)}],
+                "env": [{"name": "SECONDS_", "value": str(seconds)},
+                        {"name": "AEGIS_CA_CERT", "valueFrom": {"secretKeyRef": {"name": "aegis-secrets", "key": "AEGIS_CA_CERT"}}}],
                 "securityContext": {"runAsUser": 65532, "allowPrivilegeEscalation": False,
                                     "readOnlyRootFilesystem": True, "capabilities": {"drop": ["ALL"]}},
                 "resources": {"limits": {"cpu": "200m", "memory": "128Mi"}},

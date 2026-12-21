@@ -29,8 +29,8 @@ the four, and that every linked file exists.
 |---|---|---|---|---|
 | V1 Encoding and Sanitization | 14 | 2 | 0 | 11 |
 | V2 Validation and Business Logic | 6 | 4 | 0 | 1 |
-| V3 Web Frontend Security | 14 | 3 | 1 | 1 |
-| V4 API and Web Service | 1 | 2 | 1 | 6 |
+| V3 Web Frontend Security | 16 | 2 | 0 | 1 |
+| V4 API and Web Service | 2 | 2 | 0 | 6 |
 | V5 File Handling | 3 | 3 | 0 | 3 |
 | V6 Authentication | 20 | 4 | 5 | 6 |
 | V7 Session Management | 11 | 4 | 3 | 0 |
@@ -38,21 +38,21 @@ the four, and that every linked file exists.
 | V9 Self-contained Tokens | 6 | 1 | 0 | 0 |
 | V10 OAuth and OIDC | 20 | 3 | 0 | 6 |
 | V11 Cryptography | 11 | 3 | 0 | 0 |
-| V12 Secure Communication | 2 | 4 | 2 | 1 |
+| V12 Secure Communication | 4 | 3 | 1 | 1 |
 | V13 Configuration | 9 | 3 | 1 | 0 |
 | V14 Data Protection | 5 | 4 | 0 | 0 |
 | V15 Secure Coding and Architecture | 6 | 6 | 1 | 0 |
 | V16 Security Logging and Error Handling | 12 | 4 | 0 | 0 |
 | V17 WebRTC | 0 | 0 | 0 | 7 |
-| **All** | **145** | **52** | **14** | **42** |
+| **All** | **150** | **50** | **11** | **42** |
 
 The gaps that matter most, in order:
 
-1. **No TLS at the edge** in the lab (12.2.1, 12.2.2, 3.4.1, 4.1.2), and plaintext
-   between some internal services: Postgres, Redis, Kafka (SASL without TLS),
-   Keycloak, the gateways' admin port, metrics (12.3.1, 12.3.3). The cookies are
-   ready for HTTPS (`__Host-`, `Secure` when the public address is `https://`).
-2. **No secrets manager** (13.3.1): secrets live in `.env` and Kubernetes Secrets.
+1. **No secrets manager** (13.3.1): secrets live in `.env` and Kubernetes Secrets.
+2. **TLS that remains to do** (12.2.2, 12.3.1, 12.3.3): publicly trusted
+   certificates at the edge, which need a public name; TLS from Envoy to the
+   tenants' backends; Keycloak's management port and ZAP's API. Everything else
+   uses TLS since [ADR 0023](../adr/0023-tls-everywhere.md).
 3. **Password checks** against common, breached and context-specific passwords
    (6.1.2, 6.2.4, 6.2.11, 6.2.12) are not configured in Keycloak.
 4. **Session controls for operators**: no list of one's own sessions, no
@@ -72,7 +72,7 @@ The gaps that matter most, in order:
 | Operator passwords | Keycloak's default password hashing | Keycloak database | Keycloak upgrades rehash on login |
 | Operator second factor | TOTP, HMAC-SHA1, 6 digits, 30 s | Keycloak | Re-enrolment |
 | Search and off-site store logins | bcrypt | Hashes written at container start from `.env` | Change `.env`, recreate the volume (search) or restart (off-site) |
-| TLS to search and the off-site store | ECDSA P-256 certificates, TLS 1.2 and 1.3 (search), 1.3 (off-site) | `AEGIS_CA_*`, `AEGIS_OPENSEARCH_*`, `AEGIS_OFFSITE_*` | Leaf certificates last 825 days; delete them from `.env` and run `dev.py env` |
+| TLS on every connection ([ADR 0023](../adr/0023-tls-everywhere.md)) | ECDSA P-256 certificates from one lab authority; TLS 1.2 and 1.3 (the off-site store 1.3 only) | `AEGIS_CA_*` and `AEGIS_<SERVER>_CERT`/`_KEY` in `.env` and Kubernetes Secrets | Leaf certificates last 825 days; delete a pair from `.env`, run `dev.py env`, restart its users |
 | Off-site backups | restic: AES-256-CTR with Poly1305-AES, key derived with scrypt | `AEGIS_BACKUP_PASSWORD`; must also be kept off the machine | New repository |
 | Container images | cosign ECDSA P-256 signatures, SPDX SBOM attestations | `deploy/out/cosign.key`, `COSIGN_PASSWORD` | New key pair, images re-signed |
 | Audit and incident chains | SHA-256 hash chains | Database | None needed |
@@ -131,11 +131,11 @@ The gaps that matter most, in order:
 |---|---|---|---|---|
 | 3.2.1 | 1 | Browsers never render responses in the wrong context | Met | `X-Content-Type-Options: nosniff` and explicit types on every response ([main.py](../../control-plane/app/main.py)); reports served with a sandboxing policy ([reports.py](../../control-plane/app/reports.py)) |
 | 3.2.2 | 1 | Text rendered as text, never as HTML | Met | React text rendering; no raw HTML insertion ([hostile.spec.ts](../../e2e/tests/hostile.spec.ts)) |
-| 3.3.1 | 1 | Cookies `Secure`, with a `__Host-` or `__Secure-` name | Partial | Both whenever the public address is HTTPS ([security.py](../../control-plane/app/security.py)); the lab is plain HTTP on localhost, so neither applies there |
+| 3.3.1 | 1 | Cookies `Secure`, with a `__Host-` or `__Secure-` name | Met | `__Host-aegis` and `__Host-aegis-login`, `Secure`, now that the console is HTTPS ([security.py](../../control-plane/app/security.py)); the lab's login uses those names ([login.py](../../lab/attack_simulator/login.py)) |
 | 3.3.2 | 2 | `SameSite` set for each cookie's purpose | Met | `SameSite=Lax`, needed for the login callback ([auth.py](../../control-plane/app/api/auth.py)) |
 | 3.3.3 | 2 | `__Host-` prefix unless shared | Partial | As 3.3.1: on HTTPS only |
 | 3.3.4 | 2 | `HttpOnly` for cookies scripts need not read | Met | Session and login cookies ([auth.py](../../control-plane/app/api/auth.py)) |
-| 3.4.1 | 1 | `Strict-Transport-Security` on all responses | Gap | No TLS at the edge in the lab, so no HSTS |
+| 3.4.1 | 1 | `Strict-Transport-Security` on all responses | Met | `Strict-Transport-Security: max-age=31536000` from the console ([main.py](../../control-plane/app/main.py), [test_dashboard.py](../../control-plane/tests/test_dashboard.py)) and from Envoy on every answer, refusals included ([envoy.yaml](../../gateway/envoy/envoy.yaml)) |
 | 3.4.2 | 1 | CORS origin fixed or allowlisted | Met | No CORS headers at all: the console is served from the API's own origin ([main.py](../../control-plane/app/main.py)) |
 | 3.4.3 | 2 | Content Security Policy | Met | Strict policy, no inline scripts ([dashboard.py](../../control-plane/app/dashboard.py)) |
 | 3.4.4 | 2 | `X-Content-Type-Options: nosniff` everywhere | Met | [main.py](../../control-plane/app/main.py) |
@@ -154,7 +154,7 @@ The gaps that matter most, in order:
 | ID | L | Topic | Status | Evidence or gap |
 |---|---|---|---|---|
 | 4.1.1 | 1 | `Content-Type` matching the body, with charset | Partial | Correct types everywhere; JSON responses carry no `charset` parameter |
-| 4.1.2 | 2 | Only user-facing endpoints redirect HTTP to HTTPS | Gap | No HTTPS at the edge in the lab (see 12.2.1) |
+| 4.1.2 | 2 | Only user-facing endpoints redirect HTTP to HTTPS | Met | No endpoint redirects: plain HTTP gets a refusal or nothing on every published port, never a page or a redirect; `dev.py attack` checks every published port ([dev.py](../../scripts/dev.py)) |
 | 4.1.3 | 2 | Headers set by intermediaries cannot be overridden by users | Met | Envoy trusts no forwarding hops and strips internal headers ([envoy.yaml](../../gateway/envoy/envoy.yaml)); the gateway overwrites any client-sent copy of its upstream, decision and assertion headers ([extproc.go](../../gateway/internal/proxy/extproc.go)) |
 | 4.2.1 | 2 | Consistent HTTP message boundaries (no smuggling) | Partial | Envoy is the only parser facing clients and backends see only what it forwards; no request-smuggling test |
 | 4.3.1 | 2 | GraphQL query limits | N/A | No GraphQL |
@@ -324,15 +324,15 @@ Operators sign in through Keycloak ([ADR 0007](../adr/0007-operator-login.md), [
 
 | ID | L | Topic | Status | Evidence or gap |
 |---|---|---|---|---|
-| 12.1.1 | 1 | Only TLS 1.2 and 1.3 | Partial | Where TLS is used: search 1.2 and 1.3 ([opensearch.yml](../../search/opensearch.yml)), off-site store 1.3 only ([compose.yaml](../../compose.yaml)); see 12.2.1 and 12.3.1 for where it is not |
-| 12.1.2 | 2 | Recommended cipher suites | Partial | Runtime defaults (JDK, Go); not pinned or tested |
+| 12.1.1 | 1 | Only TLS 1.2 and 1.3 | Met | TLS 1.2 or 1.3 on every server and client ([labtls.go](../../gateway/internal/labtls/labtls.go), [envoy.yaml](../../gateway/envoy/envoy.yaml), [compose.yaml](../../compose.yaml)); TLS 1.1 refused by Postgres, Redis and Kafka ([labtls_test.go](../../gateway/internal/labtls/labtls_test.go)) and by every published port (`dev.py attack` checks every published port ([dev.py](../../scripts/dev.py))); the off-site store takes 1.3 only |
+| 12.1.2 | 2 | Recommended cipher suites | Partial | Runtime defaults (Go, OpenSSL, JDK, BoringSSL in Envoy), all with forward secrecy for TLS 1.3; not pinned or tested per suite |
 | 12.1.3 | 2 | mTLS client certificates checked | N/A | No mTLS |
-| 12.2.1 | 1 | TLS for all external-facing HTTP | Gap | The lab serves plain HTTP on 127.0.0.1; a deployment terminates TLS in front of Envoy and the console, which is not built |
-| 12.2.2 | 1 | Publicly trusted certificates | Gap | As 12.2.1 |
-| 12.3.1 | 2 | Encryption for all inbound and outbound connections | Partial | TLS to search and the off-site store, with tests that plain HTTP and other certificates are refused ([search_test.go](../../gateway/internal/search/search_test.go)); Postgres, Redis, Kafka, Keycloak, the gateways' admin port and metrics are plaintext on internal networks |
-| 12.3.2 | 2 | TLS clients validate certificates | Met | Only the lab authority is trusted, and an untrusted certificate is refused ([search_test.go](../../gateway/internal/search/search_test.go)); the off-site client pins the same authority ([offsite.sh](../../database/offsite.sh)) |
-| 12.3.3 | 2 | TLS between internal HTTP services | Partial | As 12.3.1 |
-| 12.3.4 | 2 | Trusted certificates internally | Met | Certificates from the lab authority only, generated by `dev.py env` ([dev.py](../../scripts/dev.py)) |
+| 12.2.1 | 1 | TLS for all external-facing HTTP | Met | Envoy, the console, Keycloak, Prometheus, Alertmanager and Grafana serve HTTPS only ([ADR 0023](../adr/0023-tls-everywhere.md)); `dev.py attack` checks every published port ([dev.py](../../scripts/dev.py)); the browser tests reach the console and Keycloak over HTTPS, accepting exactly their two certificates ([playwright.config.ts](../../e2e/playwright.config.ts)) |
+| 12.2.2 | 1 | Publicly trusted certificates | Gap | The lab's edge certificates come from its own authority, since 127.0.0.1 has no public name; a deployment replaces the three (Envoy, console, Keycloak) with publicly trusted ones ([ADR 0023](../adr/0023-tls-everywhere.md)) |
+| 12.3.1 | 2 | Encryption for all inbound and outbound connections | Partial | TLS on every connection between the platform's services, plaintext and other authorities refused ([labtls_test.go](../../gateway/internal/labtls/labtls_test.go), [search_test.go](../../gateway/internal/search/search_test.go), [ADR 0023](../adr/0023-tls-everywhere.md)). Still plaintext: Envoy to the tenants' backends (HTTP in the lab), Keycloak's management port (health only), the scanner to ZAP's API on their own network |
+| 12.3.2 | 2 | TLS clients validate certificates | Met | Clients trust only the lab authority and check names: Go (`labtls`, no pgx fallback), the control plane ([tls.py](../../control-plane/app/tls.py)), libpq and JDBC with `verify-full`, Envoy matching `gateway`, Prometheus and Grafana; a certificate from another authority is refused ([labtls_test.go](../../gateway/internal/labtls/labtls_test.go)) |
+| 12.3.3 | 2 | TLS between internal HTTP services | Partial | Every internal HTTP service is HTTPS except Keycloak's management port (health only) and ZAP's API; see 12.3.1 |
+| 12.3.4 | 2 | Trusted certificates internally | Met | Every internal certificate is issued by the lab authority, from `dev.py env` ([dev.py](../../scripts/dev.py)); the databases' also name the operator's services |
 
 ## V13 Configuration
 

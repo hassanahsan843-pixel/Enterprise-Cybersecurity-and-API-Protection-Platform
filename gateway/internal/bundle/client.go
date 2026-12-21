@@ -4,6 +4,7 @@ package bundle
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -42,6 +43,8 @@ type Client struct {
 	MaxAge           time.Duration
 	// Spool, if set, says how full the event directory is, in percent.
 	Spool func() int
+	// TLS, if set, is used for the control plane: its authority alone is trusted.
+	TLS *tls.Config
 
 	http      http.Client
 	etag      string
@@ -119,6 +122,11 @@ func (c *Client) Snapshot() *policy.Snapshot { return c.current.Load() }
 
 func (c *Client) Run(ctx context.Context) {
 	c.http.Timeout = 10 * time.Second
+	if c.TLS != nil {
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.TLSClientConfig = c.TLS.Clone()
+		c.http.Transport = transport
+	}
 	if data, err := os.ReadFile(c.File); err == nil {
 		if err := c.restore(data); err != nil {
 			slog.Error("cached bundle has problems", "error", err)
