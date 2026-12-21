@@ -93,6 +93,7 @@ services:
     - edge
     - events
     - lab
+    - metrics
     - outside
     pool: platform
     containers:
@@ -210,6 +211,7 @@ services:
     networks:
     - core
     - events
+    - metrics
     pool: platform
     containers:
     - name: processor
@@ -248,6 +250,7 @@ services:
     networks:
     - core
     - events
+    - metrics
     pool: platform
     containers:
     - name: detector
@@ -287,6 +290,7 @@ services:
     replicas: 1
     networks:
     - events
+    - metrics
     pool: platform
     containers:
     - name: featurizer
@@ -320,6 +324,7 @@ services:
     replicas: 1
     networks:
     - events
+    - metrics
     - search
     pool: platform
     containers:
@@ -378,6 +383,7 @@ services:
     replicas: 1
     networks:
     - features
+    - metrics-ml
     - scoring
     pool: platform
     containers:

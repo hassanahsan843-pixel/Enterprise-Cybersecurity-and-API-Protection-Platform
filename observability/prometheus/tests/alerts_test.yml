@@ -1,0 +1,175 @@
+# promtool test rules: each alert fires when it should, and stays quiet when it
+# should not. Run by `dev.py lint`.
+rule_files: [../rules/alerts.yml, ../rules/slo.yml]
+evaluation_interval: 1m
+tests:
+  - name: a request nobody decided pages at once
+    interval: 1m
+    input_series:
+      - series: 'aegis_envoy_requests_total{handled_by="uninspected",instance="gateway-1:9002",job="gateway"}'
+        values: "0 0 1 1 1"
+    alert_rule_test:
+      - { eval_time: 1m, alertname: AegisUninspectedRequests, exp_alerts: [] }
+      - eval_time: 3m
+        alertname: AegisUninspectedRequests
+        exp_alerts:
+          - exp_labels: { severity: critical, handled_by: uninspected, instance: "gateway-1:9002", job: gateway }
+            exp_annotations:
+              description: "1 in 5 minutes on gateway-1:9002. Decision coverage is no longer 100 %."
+              runbook_url: "https://github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/blob/main/docs/runbooks.md#uninspected-requests"
+              summary: "Envoy answered requests that no gateway decided"
+
+  - name: one gateway down is a warning, all of them a page
+    interval: 1m
+    input_series:
+      - { series: 'up{job="gateway",instance="gateway-1:9002"}', values: "1 0 0 0 0 0 0 0" }
+      - { series: 'up{job="gateway",instance="gateway-2:9002"}', values: "1 1 1 1 1 0 0 0" }
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: AegisGatewayDown
+        exp_alerts:
+          - exp_labels: { severity: warning, job: gateway, instance: "gateway-1:9002" }
+            exp_annotations:
+              runbook_url: "https://github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/blob/main/docs/runbooks.md#gateway-down"
+              summary: "Gateway gateway-1:9002 does not answer; the others carry its traffic"
+      - { eval_time: 4m, alertname: AegisGatewaysDown, exp_alerts: [] }
+      - eval_time: 7m
+        alertname: AegisGatewaysDown
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations:
+              runbook_url: "https://github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/blob/main/docs/runbooks.md#gateways-down"
+              summary: "No gateway answers: every request is refused"
+
+  - name: losing important events pages, ordinary ones warn
+    interval: 1m
+    input_series:
+      - { series: 'aegis_events_lost_total{kind="important",cause="spool_full",instance="g1"}', values: "0 0 3" }
+      - { series: 'aegis_events_lost_total{kind="ordinary",cause="queue_full",instance="g1"}', values: "0 5 9" }
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: AegisImportantEventsLost
+        exp_alerts:
+          - exp_labels: { severity: critical, cause: spool_full }
+            exp_annotations:
+              runbook_url: "https://github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/blob/main/docs/runbooks.md#events-lost"
+              summary: "Important security events were lost (spool_full)"
+      - eval_time: 2m
+        alertname: AegisEventsLost
+        exp_alerts:
+          - exp_labels: { severity: warning, cause: queue_full }
+            exp_annotations:
+              runbook_url: "https://github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/blob/main/docs/runbooks.md#events-lost"
+              summary: "Ordinary events were dropped (queue_full)"
+
+  - name: a filling event directory warns before it pages
+    interval: 1m
+    input_series:
+      - { series: 'aegis_events_spool_ratio{instance="g1"}', values: "0.5 0.85 0.85 0.85 0.97 0.97 0.97" }
+    alert_rule_test:
+      - { eval_time: 3m, alertname: AegisSpoolFull, exp_alerts: [] }
+      - eval_time: 3m
+        alertname: AegisSpoolFilling
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              runbook_url: "https://github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/blob/main/docs/runbooks.md#spool-filling"
+              summary: "The gateways' event directory is 85% full"
+      - eval_time: 6m
+        alertname: AegisSpoolFull
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations:
+              runbook_url: "https://github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/blob/main/docs/runbooks.md#spool-filling"
+              summary: "The gateways' event directory is nearly full: events will be lost"
+
+  - name: a gateway that cannot reach the control plane
+    interval: 1m
+    input_series:
+      # Last contact at time 0, then none.
+      - { series: 'aegis_bundle_last_check_timestamp_seconds{instance="g1",job="gateway"}', values: "0x60" }
+      # Workers import the same package and report 0: never an alert for them.
+      - { series: 'aegis_bundle_last_check_timestamp_seconds{instance="processor:9003",job="pipeline"}', values: "0x60" }
+    alert_rule_test:
+      - { eval_time: 5m, alertname: AegisPoliciesUnconfirmed, exp_alerts: [] }
+      - eval_time: 7m
+        alertname: AegisPoliciesUnconfirmed
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: g1, job: gateway }
+            exp_annotations:
+              runbook_url: "https://github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/blob/main/docs/runbooks.md#policies-unconfirmed"
+              summary: "Gateway g1 has not reached the control plane for 7m 0s"
+      - { eval_time: 40m, alertname: AegisPoliciesNearMaxAge, exp_alerts: [] }
+      - eval_time: 47m
+        alertname: AegisPoliciesNearMaxAge
+        exp_alerts:
+          - exp_labels: { severity: critical, instance: g1, job: gateway }
+            exp_annotations:
+              runbook_url: "https://github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/blob/main/docs/runbooks.md#policies-unconfirmed"
+              summary: "Gateway g1 is near its policy age limit: critical routes will deny"
+
+  - name: a clock 5 s fast
+    interval: 1m
+    input_series:
+      - { series: 'aegis_clock_seconds{instance="g1"}', values: "5+60x10" }
+      - { series: 'aegis_clock_seconds{instance="g2"}', values: "0.5+60x10" }
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: AegisClockDrift
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: g1 }
+            exp_annotations:
+              runbook_url: "https://github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/blob/main/docs/runbooks.md#clock-drift"
+              summary: "g1's clock is 5s away from Prometheus's"
+
+  - name: gateway failures burning the decision budget page; a trickle does not
+    interval: 1m
+    input_series:
+      - { series: 'aegis_envoy_requests_total{handled_by="gateway",instance="g1"}', values: "0+1000x90" }
+      - { series: 'aegis_envoy_requests_total{handled_by="processor_failed",instance="g1"}', values: "0+50x90" }
+      - { series: 'aegis_envoy_requests_total{handled_by="gateway",instance="g2"}', values: "0+1000x90" }
+    alert_rule_test:
+      # 50 of 2,050 a minute: about 2.4 %, over 14.4 times the 0.1 % budget.
+      - eval_time: 10m
+        alertname: AegisSLODecidedBurnFast
+        exp_alerts:
+          - exp_labels: { severity: critical, slo: decided }
+            exp_annotations:
+              description: "2.439% failed it over the last 1h, and over the last 5m too; the budget is 0.1%."
+              runbook_url: "https://github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/blob/main/docs/runbooks.md#slo-decided"
+              summary: "Objective 'requests answered with a gateway decision' (99.9%) is using its error budget 14.4x too fast"
+
+  - name: a trickle of failures pages nobody
+    interval: 1m
+    input_series:
+      - { series: 'aegis_envoy_requests_total{handled_by="gateway",instance="g1"}', values: "0+10000x90" }
+      - { series: 'aegis_envoy_requests_total{handled_by="processor_failed",instance="g1"}', values: "0+1x90" }
+    alert_rule_test:
+      - { eval_time: 80m, alertname: AegisSLODecidedBurnFast, exp_alerts: [] }
+      - { eval_time: 80m, alertname: AegisSLODecidedBurnSlow, exp_alerts: [] }
+
+  - name: slow decisions burn the latency budget
+    interval: 1m
+    input_series:
+      - { series: 'aegis_decision_seconds_bucket{le="0.015",instance="g1"}', values: "0+800x90" }
+      - { series: 'aegis_decision_seconds_count{instance="g1"}', values: "0+1000x90" }
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: AegisSLOFastBurnFast
+        exp_alerts:
+          - exp_labels: { severity: critical, slo: fast }
+            exp_annotations:
+              description: "20% failed it over the last 1h, and over the last 5m too; the budget is 1.0%."
+              runbook_url: "https://github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/blob/main/docs/runbooks.md#slo-fast"
+              summary: "Objective 'decisions made within 15 ms' (99.0%) is using its error budget 14.4x too fast"
+
+  - name: the watchdog always fires
+    interval: 1m
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: AegisWatchdog
+        exp_alerts:
+          - exp_labels: { severity: none }
+            exp_annotations:
+              runbook_url: "https://github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/blob/main/docs/runbooks.md#watchdog"
+              summary: "Always firing: proves that rules are evaluated and alerts delivered"

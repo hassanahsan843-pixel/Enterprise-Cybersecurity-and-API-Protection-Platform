@@ -1,0 +1,156 @@
+# Written by observability/rules.py. Edit that, not this.
+groups:
+- name: slo-recordings
+  rules:
+  - record: slo:decided:error_ratio_5m
+    expr: >-
+      (sum(rate(aegis_envoy_requests_total{handled_by=~"processor_failed|uninspected"}[5m]))) / (sum(rate(aegis_envoy_requests_total[5m])))
+  - record: slo:decided:error_ratio_30m
+    expr: >-
+      (sum(rate(aegis_envoy_requests_total{handled_by=~"processor_failed|uninspected"}[30m]))) / (sum(rate(aegis_envoy_requests_total[30m])))
+  - record: slo:decided:error_ratio_1h
+    expr: >-
+      (sum(rate(aegis_envoy_requests_total{handled_by=~"processor_failed|uninspected"}[1h]))) / (sum(rate(aegis_envoy_requests_total[1h])))
+  - record: slo:decided:error_ratio_6h
+    expr: >-
+      (sum(rate(aegis_envoy_requests_total{handled_by=~"processor_failed|uninspected"}[6h]))) / (sum(rate(aegis_envoy_requests_total[6h])))
+  - record: slo:fast:error_ratio_5m
+    expr: >-
+      (sum(rate(aegis_decision_seconds_count[5m])) - sum(rate(aegis_decision_seconds_bucket{le="0.015"}[5m]))) / (sum(rate(aegis_decision_seconds_count[5m])))
+  - record: slo:fast:error_ratio_30m
+    expr: >-
+      (sum(rate(aegis_decision_seconds_count[30m])) - sum(rate(aegis_decision_seconds_bucket{le="0.015"}[30m]))) / (sum(rate(aegis_decision_seconds_count[30m])))
+  - record: slo:fast:error_ratio_1h
+    expr: >-
+      (sum(rate(aegis_decision_seconds_count[1h])) - sum(rate(aegis_decision_seconds_bucket{le="0.015"}[1h]))) / (sum(rate(aegis_decision_seconds_count[1h])))
+  - record: slo:fast:error_ratio_6h
+    expr: >-
+      (sum(rate(aegis_decision_seconds_count[6h])) - sum(rate(aegis_decision_seconds_bucket{le="0.015"}[6h]))) / (sum(rate(aegis_decision_seconds_count[6h])))
+  - record: slo:detected:error_ratio_5m
+    expr: >-
+      (sum(rate(aegis_detection_seconds_count[5m])) - sum(rate(aegis_detection_seconds_bucket{le="2"}[5m]))) / (sum(rate(aegis_detection_seconds_count[5m])))
+  - record: slo:detected:error_ratio_30m
+    expr: >-
+      (sum(rate(aegis_detection_seconds_count[30m])) - sum(rate(aegis_detection_seconds_bucket{le="2"}[30m]))) / (sum(rate(aegis_detection_seconds_count[30m])))
+  - record: slo:detected:error_ratio_1h
+    expr: >-
+      (sum(rate(aegis_detection_seconds_count[1h])) - sum(rate(aegis_detection_seconds_bucket{le="2"}[1h]))) / (sum(rate(aegis_detection_seconds_count[1h])))
+  - record: slo:detected:error_ratio_6h
+    expr: >-
+      (sum(rate(aegis_detection_seconds_count[6h])) - sum(rate(aegis_detection_seconds_bucket{le="2"}[6h]))) / (sum(rate(aegis_detection_seconds_count[6h])))
+  - record: slo:stored:error_ratio_5m
+    expr: >-
+      (sum(rate(aegis_events_age_seconds_count[5m])) - sum(rate(aegis_events_age_seconds_bucket{le="5"}[5m]))) / (sum(rate(aegis_events_age_seconds_count[5m])))
+  - record: slo:stored:error_ratio_30m
+    expr: >-
+      (sum(rate(aegis_events_age_seconds_count[30m])) - sum(rate(aegis_events_age_seconds_bucket{le="5"}[30m]))) / (sum(rate(aegis_events_age_seconds_count[30m])))
+  - record: slo:stored:error_ratio_1h
+    expr: >-
+      (sum(rate(aegis_events_age_seconds_count[1h])) - sum(rate(aegis_events_age_seconds_bucket{le="5"}[1h]))) / (sum(rate(aegis_events_age_seconds_count[1h])))
+  - record: slo:stored:error_ratio_6h
+    expr: >-
+      (sum(rate(aegis_events_age_seconds_count[6h])) - sum(rate(aegis_events_age_seconds_bucket{le="5"}[6h]))) / (sum(rate(aegis_events_age_seconds_count[6h])))
+- name: slo-burn
+  rules:
+  - alert: AegisSLODecidedBurnFast
+    expr: slo:decided:error_ratio_1h > 0.0144 and slo:decided:error_ratio_5m > 0.0144
+    for: 2m
+    labels:
+      severity: critical
+      slo: decided
+    annotations:
+      summary: >-
+        Objective 'requests answered with a gateway decision' (99.9%) is using its error budget 14.4x too fast
+      description: >-
+        {{ $value | humanizePercentage }} failed it over the last 1h, and over the last 5m too; the budget is 0.1%.
+      runbook_url: >-
+        https://github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/blob/main/docs/runbooks.md#slo-decided
+  - alert: AegisSLODecidedBurnSlow
+    expr: slo:decided:error_ratio_6h > 0.006 and slo:decided:error_ratio_30m > 0.006
+    for: 15m
+    labels:
+      severity: warning
+      slo: decided
+    annotations:
+      summary: >-
+        Objective 'requests answered with a gateway decision' (99.9%) is using its error budget 6x too fast
+      description: >-
+        {{ $value | humanizePercentage }} failed it over the last 6h, and over the last 30m too; the budget is 0.1%.
+      runbook_url: >-
+        https://github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/blob/main/docs/runbooks.md#slo-decided
+  - alert: AegisSLOFastBurnFast
+    expr: slo:fast:error_ratio_1h > 0.144 and slo:fast:error_ratio_5m > 0.144
+    for: 2m
+    labels:
+      severity: critical
+      slo: fast
+    annotations:
+      summary: Objective 'decisions made within 15 ms' (99.0%) is using its error budget 14.4x too fast
+      description: >-
+        {{ $value | humanizePercentage }} failed it over the last 1h, and over the last 5m too; the budget is 1.0%.
+      runbook_url: >-
+        https://github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/blob/main/docs/runbooks.md#slo-fast
+  - alert: AegisSLOFastBurnSlow
+    expr: slo:fast:error_ratio_6h > 0.06 and slo:fast:error_ratio_30m > 0.06
+    for: 15m
+    labels:
+      severity: warning
+      slo: fast
+    annotations:
+      summary: Objective 'decisions made within 15 ms' (99.0%) is using its error budget 6x too fast
+      description: >-
+        {{ $value | humanizePercentage }} failed it over the last 6h, and over the last 30m too; the budget is 1.0%.
+      runbook_url: >-
+        https://github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/blob/main/docs/runbooks.md#slo-fast
+  - alert: AegisSLODetectedBurnFast
+    expr: slo:detected:error_ratio_1h > 0.144 and slo:detected:error_ratio_5m > 0.144
+    for: 2m
+    labels:
+      severity: critical
+      slo: detected
+    annotations:
+      summary: >-
+        Objective 'alerts saved within 2 s of their last event' (99.0%) is using its error budget 14.4x too fast
+      description: >-
+        {{ $value | humanizePercentage }} failed it over the last 1h, and over the last 5m too; the budget is 1.0%.
+      runbook_url: >-
+        https://github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/blob/main/docs/runbooks.md#slo-detected
+  - alert: AegisSLODetectedBurnSlow
+    expr: slo:detected:error_ratio_6h > 0.06 and slo:detected:error_ratio_30m > 0.06
+    for: 15m
+    labels:
+      severity: warning
+      slo: detected
+    annotations:
+      summary: >-
+        Objective 'alerts saved within 2 s of their last event' (99.0%) is using its error budget 6x too fast
+      description: >-
+        {{ $value | humanizePercentage }} failed it over the last 6h, and over the last 30m too; the budget is 1.0%.
+      runbook_url: >-
+        https://github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/blob/main/docs/runbooks.md#slo-detected
+  - alert: AegisSLOStoredBurnFast
+    expr: slo:stored:error_ratio_1h > 0.144 and slo:stored:error_ratio_5m > 0.144
+    for: 2m
+    labels:
+      severity: critical
+      slo: stored
+    annotations:
+      summary: >-
+        Objective 'events stored within 5 s of their decision' (99.0%) is using its error budget 14.4x too fast
+      description: >-
+        {{ $value | humanizePercentage }} failed it over the last 1h, and over the last 5m too; the budget is 1.0%.
+      runbook_url: >-
+        https://github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/blob/main/docs/runbooks.md#slo-stored
+  - alert: AegisSLOStoredBurnSlow
+    expr: slo:stored:error_ratio_6h > 0.06 and slo:stored:error_ratio_30m > 0.06
+    for: 15m
+    labels:
+      severity: warning
+      slo: stored
+    annotations:
+      summary: >-
+        Objective 'events stored within 5 s of their decision' (99.0%) is using its error budget 6x too fast
+      description: >-
+        {{ $value | humanizePercentage }} failed it over the last 6h, and over the last 30m too; the budget is 1.0%.
+      runbook_url: >-
+        https://github.com/hassanahsan843-pixel/Enterprise-Cybersecurity-and-API-Protection-Platform/blob/main/docs/runbooks.md#slo-stored

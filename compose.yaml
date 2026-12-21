@@ -159,7 +159,7 @@ services:
       AEGIS_FLOOD_RPS: "5000"
       AEGIS_PPROF: ${AEGIS_PPROF:-} # 1: Go's profiler on the container's loopback only
       AEGIS_SPOOL_LIMIT_BYTES: ${AEGIS_SPOOL_LIMIT_BYTES:-} # smaller only in the disk-full drill
-    networks: [core, events]
+    networks: [core, events, metrics]
     volumes: [bundle:/data, sockets:/run/aegis]
     # Not Kafka: enforcement must start without it.
     read_only: true
@@ -238,7 +238,7 @@ services:
       AEGIS_KAFKA_ADDR: kafka:9092
       AEGIS_KAFKA_PASSWORD: ${AEGIS_KAFKA_PROCESSOR_PASSWORD:?}
       AEGIS_EVENTS_URL: postgres://aegis_ingest:${AEGIS_INGEST_PASSWORD:?}@postgres/aegis
-    networks: [core, events]
+    networks: [core, events, metrics]
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -257,7 +257,7 @@ services:
       AEGIS_KAFKA_PASSWORD: ${AEGIS_KAFKA_DETECTOR_PASSWORD:?}
       AEGIS_REDIS_PASSWORD: ${AEGIS_REDIS_PASSWORD:?}
       AEGIS_EVENTS_URL: postgres://aegis_ingest:${AEGIS_INGEST_PASSWORD:?}@postgres/aegis
-    networks: [core, events]
+    networks: [core, events, metrics]
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -275,7 +275,7 @@ services:
     environment:
       AEGIS_KAFKA_ADDR: kafka:9092
       AEGIS_KAFKA_PASSWORD: ${AEGIS_KAFKA_FEATURES_PASSWORD:?}
-    networks: [events]
+    networks: [events, metrics]
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -292,7 +292,7 @@ services:
       AEGIS_KAFKA_ADDR: kafka:9092
       AEGIS_KAFKA_PASSWORD: ${AEGIS_KAFKA_INDEXER_PASSWORD:?}
       AEGIS_OPENSEARCH_URL: http://opensearch:9200
-    networks: [events, search]
+    networks: [events, search, metrics]
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -326,6 +326,7 @@ services:
 
   # Scores those rows with approved models. It reaches only Kafka and the
   # database, never a gateway or Redis: stopping it changes no decision (ADR 0018).
+  # Prometheus scrapes it on a network of its own, so that stays true.
   ml-worker:
     build: { context: ., dockerfile: ml/Dockerfile, target: worker }
     image: aegis-ml-worker:local
@@ -333,7 +334,7 @@ services:
       AEGIS_KAFKA_ADDR: kafka:9092
       AEGIS_KAFKA_PASSWORD: ${AEGIS_KAFKA_ML_PASSWORD:?}
       AEGIS_EVENTS_URL: postgres://aegis_ingest:${AEGIS_INGEST_PASSWORD:?}@postgres/aegis
-    networks: [features, scoring]
+    networks: [features, scoring, metrics-ml]
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]
@@ -533,7 +534,74 @@ services:
       AEGIS_LAB_OTP_SECRET: ${AEGIS_LAB_OTP_SECRET:?}
       LIVE: ${LIVE:-}
 
+  # Monitoring (G7e). Rules, dashboards and runbooks: docs/operations.md.
+  prometheus:
+    image: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+    volumes: [./observability/prometheus:/etc/prometheus:ro, prometheus:/prometheus]
+    networks: [obs, metrics, metrics-ml]
+    ports: ["127.0.0.1:18090:9090"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    healthcheck: { test: [CMD, wget, -qO-, "http://127.0.0.1:9090/-/ready"], interval: 5s, timeout: 3s, retries: 30 }
+    restart: unless-stopped
+
+  alertmanager:
+    image: prom/alertmanager:v0.35.1@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36
+    command: [--config.file=/etc/alertmanager/alertmanager.yml, --storage.path=/alertmanager]
+    volumes: [./observability/alertmanager:/etc/alertmanager:ro]
+    tmpfs: [/alertmanager]
+    networks: [obs]
+    ports: ["127.0.0.1:18093:9093"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    healthcheck: { test: [CMD, wget, -qO-, "http://127.0.0.1:9093/-/ready"], interval: 5s, timeout: 3s, retries: 30 }
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:13.3.3@sha256:0446304a3080a17bd1a795e37471547791d04ca3a72f40279013202e04a61e64
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?run scripts/dev.py env}
+      GF_SECURITY_DISABLE_GRAVATAR: "true"
+      GF_SECURITY_COOKIE_SAMESITE: strict
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/overview.json
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafana:/var/lib/grafana
+    networks: [obs]
+    ports: ["127.0.0.1:18300:3000"]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 384m
+    healthcheck: { test: [CMD, wget, -qO-, "http://127.0.0.1:3000/api/health"], interval: 5s, timeout: 3s, retries: 40 }
+    depends_on:
+      prometheus: { condition: service_healthy }
+    restart: unless-stopped
+
 networks:
+  obs: # monitoring: Prometheus, Alertmanager, Grafana and their pages on localhost
+  metrics:
+    internal: true # Prometheus and the Go services, which already share `events`
+  metrics-ml:
+    internal: true # Prometheus and the scoring worker, and nothing else
   edge:
   core:
   identity:
@@ -559,6 +627,8 @@ networks:
     ipam: { config: [{ subnet: 203.0.113.0/24 }] } # reserved for documentation
 
 volumes:
+  prometheus:
+  grafana:
   postgres:
   backups: # base backups and archived WAL
   identity:

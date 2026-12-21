@@ -34,6 +34,8 @@ uv run --no-project scripts/dev.py attack
 | `http://127.0.0.1:18080` | Gateway (hosts `bank-a.lab.test`, `bank-b.lab.test`) |
 | `http://127.0.0.1:18000/docs` | Control plane API |
 | `http://127.0.0.1:18000/api/v1/auth/login` | Operator login, for example as `bank-a-admin` |
+| `http://127.0.0.1:18300` | Grafana dashboards: user `admin`, password `GRAFANA_ADMIN_PASSWORD` in `.env` ([operations](docs/operations.md)) |
+| `http://127.0.0.1:18093` | Alertmanager |
 
 The password of every lab operator is `AEGIS_LAB_PASSWORD` in `.env`. This prints the current one-time code, which works once:
 
@@ -54,6 +56,7 @@ uv run --no-project scripts/dev.py down
 - [Implementation plan](docs/IMPLEMENTATION_PLAN.md)
 - [Threat model](docs/security/threat-model.md)
 - [Deploying to Kubernetes](docs/deployment.md)
+- [Operations: objectives, alerts, dashboards](docs/operations.md) and [runbooks](docs/runbooks.md)
 - [Backup and recovery](docs/backup-recovery.md)
 - [Decision records](docs/adr)
 - [G0 experiments and results](experiments/g0/README.md)

@@ -1,0 +1,28 @@
+# Where alerts go. The lab has no pager or mail server, so the receivers have no
+# integration: alerts are grouped, inhibited and shown (http://127.0.0.1:18093),
+# and `dev.py alert-drill` checks they arrive. A deployment adds its own, for
+# example `webhook_configs` or `email_configs`, to `page` and `ticket`.
+route:
+  receiver: ticket
+  group_by: [alertname, cause, instance, slo]
+  group_wait: 10s
+  group_interval: 1m
+  repeat_interval: 4h
+  routes:
+    - { matchers: ['alertname="AegisWatchdog"'], receiver: watchdog, repeat_interval: 1m }
+    - { matchers: ['severity="critical"'], receiver: page, repeat_interval: 1h }
+    - { matchers: ['severity="info"'], receiver: dashboard }
+
+receivers:
+  - name: page       # someone, now
+  - name: ticket     # the next working hours
+  - name: dashboard  # whoever looks
+  - name: watchdog   # silence from here means alerting is broken
+
+# The louder alert of a pair hides the quieter one.
+inhibit_rules:
+  - { source_matchers: ['alertname="AegisGatewaysDown"'], target_matchers: ['alertname="AegisGatewayDown"'] }
+  - { source_matchers: ['alertname="AegisSpoolFull"'], target_matchers: ['alertname="AegisSpoolFilling"'] }
+  - { source_matchers: ['alertname="AegisPoliciesNearMaxAge"'], target_matchers: ['alertname="AegisPoliciesUnconfirmed"'], equal: [instance] }
+  - { source_matchers: ['alertname=~"AegisSLO.*BurnFast"'], target_matchers: ['alertname=~"AegisSLO.*BurnSlow"'], equal: [slo] }
+  - { source_matchers: ['alertname="AegisImportantEventsLost"'], target_matchers: ['alertname="AegisEventsLost"'], equal: [cause] }
