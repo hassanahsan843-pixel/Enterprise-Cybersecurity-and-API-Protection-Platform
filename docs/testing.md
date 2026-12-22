@@ -400,6 +400,8 @@ the chart lints.
 | CI, load test | The 100 ms limit is for the reference laptop; shared runners missed it | `LOAD_P95_MS` is 500 in CI, to catch a collapse only. Nothing about allowed attacks or wrong answers is relaxed |
 | Browser test of the policy workflow | It attacked as soon as one gateway had the new policy; the other still said `NO_POLICY` | It waits until 24 calls in a row meet the policy |
 | Control plane tests | 165 s in one line | Four parts, each with its own database, beside the scanner's and the models': 45 s |
+| Rolling restart | On a slow CI runner 73 of about 14,350 valid requests got 503. A new connection to a backend had 1 s, TLS handshake included; when one ran out, Envoy failed every request waiting for a connection. On three slow runners, 6 of 6 runs failed this way with 1 s and none with 5 s | 5 s. On the slowest runner 24 requests still got 504 in one run: a decision may take 1 s, and it did not come in time |
+| Load suite | `capacity` read the gateways' metrics without TLS, which they no longer offer | HTTPS |
 | Secrets vault | After a restart its key file could not be written: Docker mounts a memory folder with the owner of the folder below it the second time | Owner and mode given |
 | Secrets vault | Right after a restart it was open but not serving yet, and refused a login | Wait for its health answer 200 |
 | Secrets vault, cluster | `kube-gate` read the new vault before anything had been put in it | Reading secrets creates missing ones first |

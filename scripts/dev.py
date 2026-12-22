@@ -812,6 +812,9 @@ def rolling_restart() -> None:
             print(f"gateway {gateway[:12]} replaced in {time.monotonic() - began:.0f}s", flush=True)
             time.sleep(5)  # Envoy sees it serving before the next one goes
     if load.returncode:
+        for gateway in gateways:  # since its restart
+            seen = scrape(gateway, 9002).items()
+            print(gateway[:12], {k: int(v) for k, v in seen if k.startswith("aegis_decisions_total")})
         sys.exit("rolling restart: requests failed or were answered wrongly while gateways were replaced")
     print("PASS  both gateways replaced under 300 requests a second without a failed request", flush=True)
 
@@ -1499,10 +1502,10 @@ def load() -> None:
 
 
 def scrape(container: str, port: int) -> dict[str, float]:
-    """A container's Prometheus metrics, read from inside its own network namespace."""
+    """A container's Prometheus metrics, read on its own loopback, so there is no one to verify."""
     text = subprocess.run(
         ["docker", "run", "--rm", "--network", f"container:{container}", GO,
-         "wget", "-qO-", f"http://127.0.0.1:{port}/metrics"],
+         "wget", "-qO-", "--no-check-certificate", f"https://127.0.0.1:{port}/metrics"],
         cwd=ROOT, check=True, capture_output=True, text=True,
     ).stdout  # fmt: skip
     values = {}

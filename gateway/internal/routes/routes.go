@@ -196,6 +196,11 @@ var ejection = &clusterv3.OutlierDetection{
 	MaxEjectionPercent:                 wrapperspb.UInt32(100),
 }
 
+// Includes the TLS handshake, which takes a busy backend more than a second. When
+// one connection is given up, Envoy also fails every request waiting for one, so
+// a short limit turns a slow moment into dozens of refused customers.
+const connectTimeout = 5 * time.Second
+
 // A backend gets at most this many connections at once; further requests wait
 // in a bounded queue, then fail fast with 503. Without a cap Envoy opens one
 // connection per waiting request, and a backend that slows down is handed ever
@@ -261,7 +266,7 @@ func cluster(u policy.Upstream, addresses []netip.Addr) (*clusterv3.Cluster, err
 	return &clusterv3.Cluster{
 		Name:                          u.Name,
 		ClusterDiscoveryType:          &clusterv3.Cluster_Type{Type: clusterv3.Cluster_STATIC},
-		ConnectTimeout:                durationpb.New(time.Second),
+		ConnectTimeout:                durationpb.New(connectTimeout),
 		TypedExtensionProtocolOptions: map[string]*anypb.Any{protocols: options},
 		TransportSocket:               socket,
 		CircuitBreakers:               breakers,
