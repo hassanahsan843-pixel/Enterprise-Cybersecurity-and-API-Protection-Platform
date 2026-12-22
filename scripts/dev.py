@@ -416,8 +416,11 @@ def from_file() -> dict[str, str]:
 
 def env() -> None:
     """Create missing secrets in the vault. Moves those of an older .env there first."""
-    old = from_file()
-    if not old and dotenv().keys() >= set(names()) - vault.AUTHORITY:
+    if SECRETS:
+        return
+    old, held = from_file(), vault.deployed()
+    if not old and held.keys() >= set(names()) - vault.AUTHORITY:
+        SECRETS.update(held)
         return
 
     def change(have: dict[str, str]) -> None:
@@ -442,7 +445,8 @@ def env() -> None:
 
 
 def dotenv() -> dict[str, str]:
-    """What the platform runs with, from the vault."""
+    """What the platform runs with, from the vault. Created first if need be."""
+    env()
     if not SECRETS:
         SECRETS.update(vault.deployed())
     return SECRETS

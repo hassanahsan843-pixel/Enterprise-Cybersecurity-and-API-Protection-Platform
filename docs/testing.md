@@ -393,6 +393,7 @@ the chart lints.
 | TLS everywhere, browser tests | Node checks the gateway's certificate against the `Host` header (`bank-a.lab.test`), not the address it connects to | The edge's certificate also names `*.lab.test`, the names it answers for |
 | Restore drill | It waited a fixed 75 s before losing the disk, but WAL is archived every 60 s and copied off the machine every minute: one run lost every heartbeat and could not measure the loss | It waits for a WAL segment written after the heartbeats began, then for an off-site copy started after that |
 | Redis over TLS | A burst needed more connections than were open. Opening one takes a TLS handshake, which did not always fit into the 75 ms a decision waits: one of 60 payments was refused, and in CI a blocked attacker got through where a missing score is allowed | All 50 connections stay open: 0 of 1,000 lookups late in bursts of 50, against 140 with 10 open. A gateway also remembers the last scores it saw |
+| Redis over TLS, after an outage | The first payment after Redis came back could be refused, and once was in CI: the client reopens connections only when a request asks for one, which then waits for the handshake | The gateway asks four times a second, so they are open again before a request needs them ([redis_test.go](../gateway/internal/labtls/redis_test.go), which fails without it) |
 | TLS review | The gateway fetched the banks' token-signing keys over plain HTTP, and the documents listed what was left in plaintext without it | HTTPS only, in the API and the gateway; a test refuses keys from an untrusted server |
 | CI on Linux | `promtool` runs as another user and could not read the dashboards' queries in a private temporary folder | A folder inside it is mounted instead |
 | Secret scan | With several scans at once, Docker could not read some files; Gitleaks skipped them and still said "no leaks" | A file that cannot be read fails the scan |
@@ -401,6 +402,7 @@ the chart lints.
 | Control plane tests | 165 s in one line | Four parts, each with its own database, beside the scanner's and the models': 45 s |
 | Secrets vault | After a restart its key file could not be written: Docker mounts a memory folder with the owner of the folder below it the second time | Owner and mode given |
 | Secrets vault | Right after a restart it was open but not serving yet, and refused a login | Wait for its health answer 200 |
+| Secrets vault, cluster | `kube-gate` read the new vault before anything had been put in it | Reading secrets creates missing ones first |
 | ASVS mapping | Four rows first cited tests that do not test what the row claimed | Each citation checked against the test; lint now checks that every cited file exists and that every Level 1 and 2 requirement appears once |
 | First Prometheus run | Worker processes export the gateway's policy-contact metric as 0, so "no contact with the control plane" would have paged for every worker | Rules and the dashboard look at gateways only; a promtool test keeps it so |
 | Alert drill design | Gateways found through DNS vanish when stopped, so "one gateway down" could never fire | Scraped by name, one target per replica |
