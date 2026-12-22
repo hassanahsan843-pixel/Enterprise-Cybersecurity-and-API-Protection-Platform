@@ -1031,7 +1031,7 @@ def restore_drill() -> None:
         psql("CREATE TABLE IF NOT EXISTS restore_drill_ticks (at timestamptz NOT NULL)", db)
         ticker = subprocess.Popen(
             ["docker", "compose", "exec", "-T", "-u", "postgres", db, "psql", "-q", "-U", user, "-d", name],
-            cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True,
+            cwd=ROOT, env=child_env(), stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True,
         )  # fmt: skip
         assert ticker.stdin
         ticker.stdin.write("INSERT INTO restore_drill_ticks VALUES (clock_timestamp()) \\watch 0.5\n")
@@ -1042,7 +1042,10 @@ def restore_drill() -> None:
     traffic += ["-e", "ONLY=gateway", "load", "/scripts/gateway.js"]
     print("+", " ".join(traffic), "(in the background)", flush=True)
     with subprocess.Popen(traffic, cwd=ROOT, env=child_env(), stdout=subprocess.DEVNULL) as load:
-        time.sleep(75)  # longer than archive_timeout, so the second incident is archived
+        time.sleep(5)
+        if any(ticker.poll() is not None for ticker in tickers):
+            sys.exit("restore drill: a heartbeat stopped, so the loss could not be measured")
+        time.sleep(70)  # with the 5: longer than archive_timeout, so the second incident is archived
         # The loss is measured from heartbeats that reached the off-site copy: wait for a WAL
         # segment written after they began, then for a copy that started after it (the second
         # one to finish). A fixed wait sometimes ended before any heartbeat had left.
