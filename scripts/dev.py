@@ -115,7 +115,7 @@ def lint() -> None:
     run(*obs, "--entrypoint", "amtool", alertmanager, "check-config", "/o/alertmanager/alertmanager.yml")
     # The chart's service values and Envoy copy are written from compose.yaml: never stale.
     run("uv", "run", "-q", "--no-project", "--with", "pyyaml", "deploy/kube_values.py", "--check")
-    run("docker", "build", "-q", "-t", "aegis-tools:local", "deploy/tools")
+    tools_image()
     container("aegis-tools:local", "helm", "lint", "--strict", "deploy/helm/aegis",
               "-f", "deploy/helm/aegis/values-services.yaml", *placeholder_images())  # fmt: skip
 
@@ -998,9 +998,30 @@ HELM_REPOS = "helm repo add cnpg https://cloudnative-pg.github.io/charts >/dev/n
     "helm repo update >/dev/null"  # fmt: skip
 
 
+def tools_image() -> None:
+    """On Linux the image's user gets this user's number: both write to deploy/out."""
+    mine = os.getuid() if hasattr(os, "getuid") else 0  # Docker Desktop maps owners itself
+    run(
+        "docker",
+        "build",
+        "-q",
+        "-t",
+        "aegis-tools:local",
+        "--build-arg",
+        f"UID={mine or 10001}",
+        "deploy/tools",
+    )
+
+
+def socket_group() -> list[str]:
+    """On Linux the Docker socket often belongs to a group of its own; the tools' user is in group 0."""
+    socket = Path("/var/run/docker.sock")
+    return ["--group-add", str(socket.stat().st_gid)] if os.name == "posix" and socket.exists() else []
+
+
 def tools(*cmd: str, check: bool = True, capture: bool = False, stdin: str | None = None) -> str:
     """Run a command in the pinned tools image, next to the cluster."""
-    full = ["docker", "run", "--rm", "-i", "--network", "kind", "-v", "/var/run/docker.sock:/var/run/docker.sock",
+    full = ["docker", "run", "--rm", "-i", *socket_group(), "--network", "kind", "-v", "/var/run/docker.sock:/var/run/docker.sock",
             "-v", "aegis-tools-home:/home/tools", "-v", f"{ROOT}:/work", "-w", "/work",
             "-e", "COSIGN_PASSWORD", "-e", "COSIGN_PRIVATE_KEY", "-e", "SYFT_REGISTRY_INSECURE_USE_HTTP=true",
             "aegis-tools:local", *cmd]  # fmt: skip
@@ -1058,7 +1079,7 @@ def alert_drill() -> None:
 
 def kube_up() -> None:
     """An empty staging cluster: three nodes, a local registry, the database operator and metrics."""
-    run("docker", "build", "-q", "-t", "aegis-tools:local", "deploy/tools")
+    tools_image()
     run("docker", "network", "create", "kind", check=False)
     if subprocess.run(["docker", "inspect", "aegis-registry"], check=False, capture_output=True).returncode:
         run("docker", "run", "-d", "--restart=unless-stopped", "--name", "aegis-registry", "--network", "kind",
@@ -1327,6 +1348,16 @@ def watcher(seconds: int = 900) -> str:
     return "watch"
 
 
+def kube_gate() -> None:
+    """From no cluster: deployed, upgraded, attacked from inside, then a bad release rolled back."""
+    for step in (kube_up, kube_deploy, kube_release, kube_smoke, kube_rollback):
+        print(f"\n=== {step.__name__}", flush=True)
+        started = time.monotonic()
+        step()
+        print(f"{step.__name__}: done in {time.monotonic() - started:.0f} s", flush=True)
+    kube_status()
+
+
 def finish(pod: str) -> dict:
     time.sleep(2)
     last = json.loads(kubectl("logs", pod, "-n", "aegis", "--tail=1", capture=True))
@@ -1495,6 +1526,7 @@ STEPS = (
     kube_smoke,
     kube_status,
     kube_rollback,
+    kube_gate,
     kube_down,
     backup,
     restore_drill,

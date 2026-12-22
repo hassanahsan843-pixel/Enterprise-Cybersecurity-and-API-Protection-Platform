@@ -52,6 +52,9 @@ decision. Last run: the autoscaler had grown the gateways to four; the bad relea
 replaced only the last one, which never became ready, while the other three kept
 answering. The rollback took 19 s, and 0 of 3,222 requests went undecided.
 
+`dev.py kube-gate` runs all of the above in order, with an upgrade before the attacks.
+CI runs it for every pull request, on a machine of its own.
+
 `dev.py kube-status` lists pods, volumes, autoscalers and the release history;
 `dev.py kube-down` deletes the cluster and the registry. Stop the Compose stack
 first (`docker compose stop`) on a laptop: both together need more memory than
