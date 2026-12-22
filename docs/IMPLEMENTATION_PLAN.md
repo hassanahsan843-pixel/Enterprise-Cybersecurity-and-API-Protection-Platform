@@ -879,7 +879,8 @@ Delivered in parts:
 
 - **Built.** Keycloak refuses short, leaked and guessable passwords. Operators see and end their own sessions. Keycloak's database is backed up off the machine and restored in the drill. Envoy, the gateway, the scanner and ZAP use TLS with checked names towards backends, issuers and each other.
 - **Verified in CI** (GitHub runner, commit 639e6f9): the control plane's 687 tests, the scanner's 41 and the models' 42; 190 end-to-end checks passed, none failed. Of 60 payments at once with a limit of 10, exactly 10 were allowed. Restore drill: 18.2 s and 14.9 s of writes lost, serving again in 30 s. Alert drill: an alert 130 s after a gateway stopped, cleared 15 s after it came back. Load and browser tests passed; the runner's load limit is 500 ms at p95, not the laptop's 100. Not a capacity figure.
-- **Not verified:** the full suite on the development laptop, which ran out of memory beside other clusters before the platform started, and the Kubernetes gate for these changes.
+- **Kubernetes gate, now in CI** (`dev.py kube-gate`, commit 0d5ab14): `kube-up` 100 s; `kube-deploy` 424 s, with no fixable critical in 11 images and the release ready in 128 s; upgrade 28 s; 82 checks passed from inside the cluster, 1 skipped (outbound connections, Compose only); rollback in 22 s with 0 of 3,208 requests undecided.
+- **Not verified:** the full suite on the development laptop, which ran out of memory beside other clusters before the platform started.
 - **Faults found:** the gateway fetched signing keys over plain HTTP, and the documents had not listed it; bursts waited for TLS handshakes to Redis; the secret scan said "no leaks" about files it could not read.
 
 ---

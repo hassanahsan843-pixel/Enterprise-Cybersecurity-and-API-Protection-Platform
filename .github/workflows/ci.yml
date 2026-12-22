@@ -31,14 +31,10 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      # Three cluster nodes on one machine need more file watchers than the default,
-      # and the images are kept three times: built, in the registry and on the nodes.
-      - name: Room for the cluster
+      # Three cluster nodes on one machine need more file watchers than the default.
+      - name: File watchers for the cluster
         if: matrix.step == 'kube-gate'
-        run: |
-          sudo sysctl -w fs.inotify.max_user_watches=524288 fs.inotify.max_user_instances=512
-          sudo rm -rf /usr/local/lib/android
-          df -h /
+        run: sudo sysctl -w fs.inotify.max_user_watches=524288 fs.inotify.max_user_instances=512
       - run: uv run --no-project scripts/dev.py ${{ matrix.step }}
       - name: Container logs
         if: failure() && (matrix.step == 'unit' || matrix.step == 'e2e')

@@ -48,9 +48,8 @@ Releases a bad version (the gateway container pointed at the wrong image), shows
 that it never becomes ready while the old gateways keep answering, rolls back to the
 last good revision, and checks that the gateways run the last good digest again. A
 pod sends requests through the gateway the whole time and counts those that got no
-decision. Last run: the autoscaler had grown the gateways to four; the bad release
-replaced only the last one, which never became ready, while the other three kept
-answering. The rollback took 19 s, and 0 of 3,222 requests went undecided.
+decision. Last run (CI, 2026-12-22): the rollback took 22 s, and 0 of 3,208 requests went
+undecided.
 
 `dev.py kube-gate` runs all of the above in order, with an upgrade before the attacks.
 CI runs it for every pull request, on a machine of its own.
