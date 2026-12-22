@@ -883,6 +883,8 @@ Delivered in parts:
 - **Not verified:** the full suite on the development laptop, which ran out of memory beside other clusters before the platform started.
 - **Faults found:** the gateway fetched signing keys over plain HTTP, and the documents had not listed it; bursts waited for TLS handshakes to Redis; the secret scan said "no leaks" about files it could not read.
 
+**After G7: secrets in a vault** ([ADR 0025](adr/0025-secrets-vault.md)). OpenBao holds what `.env` held; `dev.py` reads it for Compose and the cluster. The ASVS count is 163 met, 47 partial, 1 gap (publicly trusted certificates). Services have no vault logins of their own yet.
+
 ---
 
 ## 13. Where the project can get stuck

@@ -1,4 +1,5 @@
-# Local platform and lab. Secrets come from .env, created by `scripts/dev.py env`.
+# Local platform and lab. Secrets come from the vault (ADR 0025):
+# start it with `scripts/dev.py up`, and run other commands as `scripts/dev.py compose ...`.
 name: aegis
 
 x-python-lab: &lab

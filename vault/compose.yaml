@@ -1,0 +1,34 @@
+# The platform's secrets (ADR 0025). A project of its own, so that `dev.py down`,
+# which deletes the platform's volumes, never deletes them.
+name: aegis-vault
+
+services:
+  vault:
+    image: openbao/openbao:2.7.4@sha256:6e7c059d654591ae0bc342e9d86d7f8e8c63ecc3353d1b7ea9087da302969908
+    # Written to memory: the key that opens the storage, and the vault's certificate.
+    entrypoint:
+      - sh
+      - -c
+      - >-
+        umask 077 && printf %s "$$VAULT_UNSEAL_KEY" | base64 -d > /run/vault/unseal.key
+        && printf %s "$$VAULT_CERT" | base64 -d > /run/vault/cert.pem
+        && printf %s "$$VAULT_KEY" | base64 -d > /run/vault/key.pem
+        && unset VAULT_UNSEAL_KEY VAULT_KEY
+        && exec bao server -config=/etc/vault.hcl
+    environment:
+      VAULT_UNSEAL_KEY: ${VAULT_UNSEAL_KEY:?started by scripts/dev.py}
+      VAULT_CERT: ${VAULT_CERT:?}
+      VAULT_KEY: ${VAULT_KEY:?}
+    ports: ["127.0.0.1:${AEGIS_VAULT_PORT:-18200}:8200"]
+    volumes: ["./vault.hcl:/etc/vault.hcl:ro", "data:/openbao/file", "logs:/openbao/logs"]
+    # Owner and mode are given: without them a restart mounts it for root only.
+    tmpfs: ["/run/vault:uid=100,gid=1000,mode=700", /tmp]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    restart: unless-stopped
+
+volumes:
+  data:
+  logs:

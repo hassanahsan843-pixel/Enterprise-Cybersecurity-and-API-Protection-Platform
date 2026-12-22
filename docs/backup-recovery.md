@@ -30,7 +30,9 @@ Keycloak's database (`identity-db`) is archived and backed up by the same comman
 - **Its own login, its own network, TLS 1.3.** The store's certificate comes from the lab authority, which the copier alone trusts.
 - **Only the copier reaches it.** `backup-ship` mounts the backups read-only and is on no other network.
 
-**Keep `AEGIS_BACKUP_PASSWORD` somewhere other than this machine** (a password manager, or on paper in a safe). Without it the copies cannot be read; with only the machine's `.env`, a lost machine takes the key with it.
+**Keep `AEGIS_BACKUP_PASSWORD` somewhere other than this machine** (a password manager, or on paper in a safe). Without it the copies cannot be read; with only the machine's vault, a lost machine takes the key with it. `dev.py secret AEGIS_BACKUP_PASSWORD` prints it. The same goes for `AEGIS_IDENTITY_BACKUP_PASSWORD`.
+
+**The vault itself is not backed up.** Its volume (`aegis-vault_data`) and `.vault/bootstrap.json` belong together: a copy needs both. With the two backup keys kept elsewhere, everything else in it can be made anew ([ADR 0025](adr/0025-secrets-vault.md)).
 
 **What is real and what stands in.** The copy, the encryption, the append-only store and the restore from it are real. The store runs on the same laptop, as a container with its own volume, because the lab has no second machine; in a deployment it runs elsewhere (another host, or object storage with object lock), and only `RESTIC_REPOSITORY` changes.
 
@@ -49,20 +51,20 @@ uv run --no-project scripts/dev.py backup
 `dev.py restore-drill` does all of this from the off-site copy and checks the result. By hand, if the local `backups` volume is lost too, first bring the newest copy back:
 
 ```
-docker compose run --rm --no-deps --entrypoint sh postgres -c "chown postgres:postgres /backup"
-docker compose run --rm --no-deps backup-restore
+uv run --no-project scripts/dev.py compose run --rm --no-deps --entrypoint sh postgres -c "chown postgres:postgres /backup"
+uv run --no-project scripts/dev.py compose run --rm --no-deps backup-restore
 ```
 
 It reads back and checks every encrypted pack (`restic check --read-data`), restores, and verifies every restored file. Then, with the backups in place:
 
-1. Stop what writes: `docker compose stop control-plane processor detector featurizer indexer ml-worker scanner`. Gateways keep enforcing from their copy of the policies.
-2. Remove the broken database: `docker compose rm --stop --force postgres`, then `docker volume rm aegis_postgres`.
+1. Stop what writes: `uv run --no-project scripts/dev.py compose stop control-plane processor detector featurizer indexer ml-worker scanner`. Gateways keep enforcing from their copy of the policies.
+2. Remove the broken database: `uv run --no-project scripts/dev.py compose rm --stop --force postgres`, then `docker volume rm aegis_postgres`.
 3. Check the newest base backup against its manifest, copy it into a new data directory, and ask for recovery:
    ```
-   docker compose run --rm --no-deps --entrypoint sh postgres -c "pg_verifybackup -q -n /backup/base/<newest> && mkdir -p /var/lib/postgresql/18/docker && cp -a /backup/base/<newest>/. /var/lib/postgresql/18/docker/ && touch /var/lib/postgresql/18/docker/recovery.signal && chown -R postgres:postgres /var/lib/postgresql && chmod 700 /var/lib/postgresql/18/docker"
+   uv run --no-project scripts/dev.py compose run --rm --no-deps --entrypoint sh postgres -c "pg_verifybackup -q -n /backup/base/<newest> && mkdir -p /var/lib/postgresql/18/docker && cp -a /backup/base/<newest>/. /var/lib/postgresql/18/docker/ && touch /var/lib/postgresql/18/docker/recovery.signal && chown -R postgres:postgres /var/lib/postgresql && chmod 700 /var/lib/postgresql/18/docker"
    ```
-4. Start it: `docker compose up -d --no-deps --wait postgres`. It replays the archive to the end, then starts a new timeline. Wait until `SELECT pg_is_in_recovery()` is false.
-5. Start the rest: `docker compose up -d --wait --no-recreate`.
+4. Start it: `uv run --no-project scripts/dev.py compose up -d --no-deps --wait postgres`. It replays the archive to the end, then starts a new timeline. Wait until `SELECT pg_is_in_recovery()` is false.
+5. Start the rest: `uv run --no-project scripts/dev.py compose up -d --wait --no-recreate`.
 6. Check:
    - `GET /api/v1/audit-logs/verify` for every tenant (`first_broken` must be null).
    - `GET /api/v1/incidents/{id}/evidence/verify` for open incidents.
