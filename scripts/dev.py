@@ -1426,18 +1426,23 @@ def kube_rollback() -> None:
 
 WATCH = """
 import base64, json, os, ssl, time, urllib.error, urllib.request
+from datetime import datetime, timezone
 secure = ssl.create_default_context(cadata=base64.b64decode(os.environ["AEGIS_CA_CERT"]).decode())
-sent = failed = 0; first = said = time.monotonic()
+sent = failed = 0; first = said = time.monotonic(); what = []
 while time.monotonic() - first < float(__import__("os").environ["SECONDS_"]):
-    sent += 1
+    sent += 1; error = None; asked = time.monotonic()
     try:
         urllib.request.urlopen(urllib.request.Request("https://envoy:8080/", headers={"Host": "bank-a.example"}), timeout=2, context=secure)
     except urllib.error.HTTPError as e:
-        failed += e.code >= 500
-    except Exception:
+        if e.code >= 500:
+            error = f"{e.code} {e.read(200)!r}"
+    except Exception as e:
+        error = repr(e)
+    if error:
         failed += 1
+        what = [*what, f"{datetime.now(timezone.utc):%H:%M:%S.%f} after {time.monotonic() - asked:.2f} s: {error}"][-20:]
     if time.monotonic() - said > 1:
-        print(json.dumps({"sent": sent, "failed": failed}), flush=True); said = time.monotonic()
+        print(json.dumps({"sent": sent, "failed": failed, "what": what}), flush=True); said = time.monotonic()
     time.sleep(0.05)
 """
 
@@ -1483,6 +1488,8 @@ def finish(pod: str) -> dict:
     last = json.loads(kubectl("logs", pod, "-n", "aegis", "--tail=1", capture=True))
     kubectl("delete", "pod", pod, "-n", "aegis", "--wait=false")
     print(f"watch: {last['failed']} of {last['sent']} requests got no decision (5xx or no answer)")
+    for failure in last["what"]:
+        print("watch:", failure)
     return last
 
 

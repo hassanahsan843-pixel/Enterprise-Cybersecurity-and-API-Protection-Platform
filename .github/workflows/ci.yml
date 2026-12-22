@@ -21,6 +21,7 @@ jobs:
       # A shared runner is several times slower than the machine the limit is for
       # (docs/testing.md). What the load test says about correctness stays strict.
       LOAD_P95_MS: 500
+      LIVE_RATE: 200
     strategy:
       fail-fast: false
       matrix:

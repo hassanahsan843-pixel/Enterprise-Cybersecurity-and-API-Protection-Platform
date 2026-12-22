@@ -4,6 +4,9 @@ import { asUser } from "./lab";
 // Run by scripts/dev.py while k6 offers 1,000 requests a second to the gateways.
 // The live view must keep up without growing or freezing. How many the gateways
 // complete on this machine is reported by k6, not claimed here.
+// Events a second the page must show: lower where the machine cannot complete 500.
+const ENOUGH = Number(process.env.LIVE_RATE || 500);
+
 test("the live view stays stable while 1,000 requests a second are offered @live", async ({ browser }) => {
   test.skip(!process.env.LIVE, "needs the load that dev.py runs alongside");
   test.setTimeout(240_000);
@@ -21,7 +24,7 @@ test("the live view stays stable while 1,000 requests a second are offered @live
     const values = await tiles.locator(".value").allTextContents();
     return values.slice(0, 4).reduce((sum, v) => sum + Number(v.replace(/[^0-9.]/g, "") || 0), 0);
   };
-  await expect.poll(rate, { timeout: 60_000, intervals: [1000] }).toBeGreaterThan(500);
+  await expect.poll(rate, { timeout: 60_000, intervals: [1000] }).toBeGreaterThan(ENOUGH);
 
   const heap = () => analyst.evaluate(() => (performance as unknown as { memory: { usedJSHeapSize: number } }).memory.usedJSHeapSize);
   const startHeap = await heap();
@@ -34,8 +37,8 @@ test("the live view stays stable while 1,000 requests a second are offered @live
   }
   const long = await analyst.evaluate(() => (window as unknown as { __long: number[] }).__long);
   const grown = (await heap()) - startHeap;
-  const steady = rates.filter((r) => r > 500).length;
-  console.log(`rates min ${Math.min(...rates)} max ${Math.max(...rates)}; ${steady}/60 s above 500; rows ${mostRows}; ` +
+  const steady = rates.filter((r) => r > ENOUGH).length;
+  console.log(`rates min ${Math.min(...rates)} max ${Math.max(...rates)}; ${steady}/60 s above ${ENOUGH}; rows ${mostRows}; ` +
     `long tasks ${long.length} (longest ${Math.round(Math.max(0, ...long))} ms); heap +${Math.round(grown / 1e6)} MB`);
   await expect(analyst.getByText("Live", { exact: true })).toBeVisible(); // never dropped
   expect(steady).toBeGreaterThanOrEqual(50);

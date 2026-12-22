@@ -708,6 +708,7 @@ services:
       AEGIS_LAB_PASSWORD: ${AEGIS_LAB_PASSWORD:?}
       AEGIS_LAB_OTP_SECRET: ${AEGIS_LAB_OTP_SECRET:?}
       LIVE: ${LIVE:-}
+      LIVE_RATE: ${LIVE_RATE:-500}
       AEGIS_CA_CERT: ${AEGIS_CA_CERT:?} # the lab authority, the only one trusted
       # Public halves only: the browser accepts exactly these two certificates.
       AEGIS_CONTROL_PLANE_CERT: ${AEGIS_CONTROL_PLANE_CERT:?}
