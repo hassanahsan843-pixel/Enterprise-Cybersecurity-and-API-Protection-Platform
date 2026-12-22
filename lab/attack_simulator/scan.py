@@ -90,7 +90,7 @@ def permission(report, who: httpx.Client, upstream: str, api: str) -> None:
     """A backend is scanned only with permission that its owner has proven."""
     bank, problems = upstream[:6], []
     who.delete(f"/scan-targets/{upstream}")  # from an earlier run
-    http.put(f"http://{upstream}:8000{PROOF}", json={"token": ""}).raise_for_status()
+    http.put(f"https://{upstream}:8000{PROOF}", json={"token": ""}).raise_for_status()
     before = seen(upstream)
     if (status := start(who, api, bank, "direct").status_code) != 409:
         problems.append(f"accepted without permission: {status}")
@@ -100,7 +100,7 @@ def permission(report, who: httpx.Client, upstream: str, api: str) -> None:
         problems.append(f"scanned without proof: {result['state']} {result['reason']}")
     if arrived := seen(upstream) - before:
         problems.append(f"{arrived} requests arrived")
-    http.put(f"http://{upstream}:8000{PROOF}", json={"token": token}).raise_for_status()
+    http.put(f"https://{upstream}:8000{PROOF}", json={"token": token}).raise_for_status()
     report(f"No scan without proof: {upstream}", problems, "refused, and no test was sent")
 
 

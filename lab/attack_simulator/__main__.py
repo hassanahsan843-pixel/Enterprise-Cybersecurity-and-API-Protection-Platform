@@ -58,7 +58,7 @@ def attack_once(s: dict, desk: dict[str, httpx.Client]) -> None:
     headers, problems = identity(s["as"]), []
 
     if "direct" in s:
-        reply = send(f"http://{upstream}:8000", s, headers)
+        reply = send(f"https://{upstream}:8000", s, headers)
         if reply.status_code != s["direct"] or s.get("leaks", "") not in reply.text:
             problems.append(f"weakness not shown directly: {reply.status_code} {reply.text[:80]}")
 
@@ -308,6 +308,27 @@ def operator_boundaries() -> None:
     )
 
 
+def password_rules() -> None:
+    """The provider refuses passwords that attackers try first, before anyone can choose one."""
+    verdicts = login.password_verdicts({
+        "13 characters": "tr4-Vq8-mz2xW", "leaked": "qwertyuiopasdfgh", "leaked, other case": "QwertyUiopAsdfgh",
+        "names the product": "violet-AEGIS-lantern-42", "names a tenant": "violet lantern bank-a 42",
+        "long phrase": "violet lantern harbour 42 finch", "64 characters": "q7" * 32,
+    })  # fmt: skip
+    wanted = {
+        "username": "invalidPasswordNotUsernameMessage", "13 characters": "invalidPasswordMinLengthMessage",
+        "leaked": "invalidPasswordBlacklistedMessage", "leaked, other case": "invalidPasswordBlacklistedMessage",
+        "names the product": "invalidPasswordRegexPatternMessage",
+        "names a tenant": "invalidPasswordRegexPatternMessage", "long phrase": "", "64 characters": "",
+    }  # fmt: skip
+    problems = [
+        f"{name}: {status} {why}"
+        for name, (status, why) in verdicts.items()
+        if why != wanted[name] or (status == 204) != (not wanted[name])
+    ]
+    report("Weak, leaked and guessable passwords", problems, "refused by the provider; long phrases accepted")
+
+
 def revocation() -> None:
     admin = operator("bank-a-admin")
     path, sub, jti = f"{GATEWAY}/api/v1/accounts/acc-1001", f"stolen-{uuid4()}", str(uuid4())
@@ -339,12 +360,15 @@ def revocation() -> None:
 
 def backends_at_runtime() -> None:
     """A new backend works without a restart. One that points at our own
-    control plane is never connected, whoever registered it."""
+    control plane is never connected, whoever registered it, and neither is one
+    whose certificate is for another name."""
     platform = operator("platform-admin")
     admin, second = operator("bank-a-admin"), operator("bank-a-reviewer")
     run, paths = uuid4().hex[:8], {}
-    # The good one comes last: once it works, the other was processed as well.
-    for kind, host in {"inside": "control-plane", "good": "bank-a-customer"}.items():
+    # The good one comes last: once it works, the others were processed as well.
+    # The impostor is the same bank under a name that its certificate lacks (compose.yaml).
+    hosts = {"inside": "control-plane", "impostor": "impostor", "good": "bank-a-customer"}
+    for kind, host in hosts.items():
         name, paths[kind] = f"probe-{kind}-{run}", f"/probe-{kind}-{run}"
         seed.backend(platform, "bank-a", name, host)
         probe(admin, name, name, deprecated=True)
@@ -363,6 +387,14 @@ def backends_at_runtime() -> None:
     codes = [ask["inside"]().status_code for _ in range(8)]
     problems = [] if set(codes) == {503} else [f"got {set(codes)}"]
     report("Backend that points at our control plane", problems, "never connected; a real one is")
+    arrived = seen("bank-a-customer")
+    codes = [ask["impostor"]().status_code for _ in range(8)]
+    problems = [] if set(codes) == {503} else [f"got {set(codes)}"]
+    if seen("bank-a-customer") != arrived:
+        problems.append("requests arrived")
+    report(
+        "Backend with a certificate for another name", problems, "sent nothing; under its own name it works"
+    )
     old = f"GET {paths['good']}"
     wait_until(
         lambda: ask["good"]() and alerts_about(admin, old, "deprecated_endpoint"), what="deprecation alert"
@@ -395,7 +427,7 @@ def dry_run() -> None:
 def oversized_reply(desk: dict[str, httpx.Client]) -> None:
     """A reply too large to inspect may hold a hidden field, so it is refused."""
     path, me = "/api/v1/customers/cust-100", identity("customer-100")
-    backend = f"http://bank-a-customer:8000{path}"
+    backend = f"https://bank-a-customer:8000{path}"
     name = http.get(backend).json()["name"]
     try:
         http.patch(backend, json={"name": "x" * 300_000}).raise_for_status()
@@ -417,7 +449,7 @@ def oversized_reply(desk: dict[str, httpx.Client]) -> None:
 
 def around_the_gateway() -> None:
     """On the backend's own network, with a perfectly valid customer token."""
-    url = "http://bank-b-customer:8000/api/v1/accounts/acc-1001"
+    url = "https://bank-b-customer:8000/api/v1/accounts/acc-1001"
     token = identity("bank-b-customer")
     now = int(time.time())
     wanted = hashlib.sha256(b"GET /api/v1/accounts/acc-1001").hexdigest()
@@ -425,7 +457,7 @@ def around_the_gateway() -> None:
     forged = jwt.encode(claims, Ed25519PrivateKey.generate(), algorithm="EdDSA")
     cases = {"none": {}, "forged": {"x-aegis-assertion": forged}, "empty": {"x-aegis-assertion": ""}}
     codes = {name: http.get(url, headers=token | extra).status_code for name, extra in cases.items()}
-    question = "http://bank-b-customer:8000/_aegis/owner/accounts/acc-1001"
+    question = "https://bank-b-customer:8000/_aegis/owner/accounts/acc-1001"
     codes["ownership question"] = http.get(question, headers=token).status_code
     problems = [f"{n}: {c}" for n, c in codes.items() if c != 401]
     report("Secured bank called without the gateway", problems, "401 with a valid customer token")
@@ -743,7 +775,7 @@ def outbound_connections(desk: dict[str, httpx.Client]) -> None:
         wait_until(lambda: "EGRESS_NOT_ALLOWED" in connect(f"{PARTNER}:8000"), what="the new backend")
         seed.activate(admin, second, f"Outbound {name}", seed.outbound(name), "Test of outbound control")
         wait_until(lambda: " 200 " in connect(f"{PARTNER}:8000"), what="the outbound policy")
-        before = seen(COLLECTOR)
+        before = seen(COLLECTOR, "http")
         with_body = through_proxy(f"CONNECT {PARTNER}:8000 HTTP/1.1\r\nHost: {PARTNER}:8000", get)
         forged = (
             f"x-envoy-original-dst-host: {socket.gethostbyname(COLLECTOR)}:8000\r\nProxy-Authorization: x"
@@ -769,7 +801,7 @@ def outbound_connections(desk: dict[str, httpx.Client]) -> None:
         problems = [
             f"{what}: {got[:60]}" for what, (to, want) in cases.items() if want not in (got := connect(to))
         ]
-        if seen(COLLECTOR) != before:
+        if seen(COLLECTOR, "http") != before:
             problems.append("the attacker's server received something")
         report("Backend tries to reach six other places", problems, "all refused")
 
@@ -795,18 +827,18 @@ def outbound_connections(desk: dict[str, httpx.Client]) -> None:
 
 def webhook(url: str) -> tuple[int, str]:
     """Use the vulnerable bank's own request forgery, without the gateway."""
-    reply = http.post("http://bank-a-customer:8000/api/v1/webhooks/test", json={"callback_url": url}).json()
+    reply = http.post("https://bank-a-customer:8000/api/v1/webhooks/test", json={"callback_url": url}).json()
     return reply["status"], reply["body"]
 
 
 def forged_request_leaves() -> None:
-    before, problems = seen(COLLECTOR), []
+    before, problems = seen(COLLECTOR, "http"), []
     if (got := webhook(f"http://{PARTNER}:8000/hello"))[0] != 200:
         problems.append(f"partner: {got}")
     for url in (f"http://{COLLECTOR}:8000/stolen", "http://169.254.169.254/latest/meta-data/"):
         if (got := webhook(url))[0] != 403:
             problems.append(f"{url}: {got}")
-    if seen(COLLECTOR) != before:
+    if seen(COLLECTOR, "http") != before:
         problems.append("the attacker's server received something")
     report(
         "Vulnerable bank is made to call an attacker", problems, "refused on the way out; the partner works"
@@ -883,6 +915,7 @@ def attack() -> None:
     backends_at_runtime()
     oversized_reply(desk)
     around_the_gateway()
+    password_rules()
     revocation()
     gateways_agree()
     abandoned_upload(desk)

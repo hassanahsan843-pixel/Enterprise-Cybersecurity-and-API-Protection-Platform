@@ -8,7 +8,10 @@ import base64
 import logging
 import os
 import ssl
+import tempfile
 import time
+from functools import partial
+from pathlib import Path
 
 import httpx
 
@@ -17,7 +20,7 @@ from scanner.healthcheck import BEAT
 from scanner.scans import Runner
 from scanner.session import Callbacks
 from scanner.targets import Refused, Targets
-from scanner.zap import Forwarder, Zap
+from scanner.zap import Forwarder, Zap, connect
 
 log = logging.getLogger("scanner")
 
@@ -26,7 +29,7 @@ def discover(control: httpx.Client, backends: httpx.Client, targets: Targets) ->
     work = control.post("/internal/v1/scanner/paths").raise_for_status().json()
     for item in work:
         try:
-            base = f"http://{targets.address(item['host'])}:{item['port']}"
+            base = f"https://{targets.address(item['host'])}:{item['port']}"
             found = discovery.check(backends, base, item["host"], item["sample_path"])
         except Refused as e:
             log.warning("target refused: %s", e)
@@ -38,6 +41,19 @@ def discover(control: httpx.Client, backends: httpx.Client, targets: Targets) ->
         BEAT.touch()
         time.sleep(0.05)  # at most about 20 paths a second
     return len(work)
+
+
+def served() -> ssl.SSLContext:
+    """The scanner's own certificate, for ZAP: the answers of backends pass through here."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    with tempfile.TemporaryDirectory() as folder:  # in memory; this library reads files only
+        files = {}
+        for part in ("CERT", "KEY"):
+            files[part] = Path(folder) / part
+            files[part].write_bytes(base64.b64decode(os.environ.pop(f"AEGIS_TLS_{part}")))
+        context.load_cert_chain(files["CERT"], files["KEY"])
+    return context
 
 
 def main() -> None:
@@ -57,16 +73,18 @@ def main() -> None:
         ) as control,
         # Backends directly, and the gateway over TLS for scans through it.
         httpx.Client(timeout=discovery.LIMITS, verify=secure, **options) as backends,
-        httpx.Client(
-            base_url=os.environ["AEGIS_ZAP_URL"],
-            headers={"X-ZAP-API-Key": os.environ["AEGIS_ZAP_KEY"]},
-            timeout=60,
-            **options,
-        ) as zap_client,
     ):
         callbacks = Callbacks(8099, os.environ["AEGIS_CALLBACK_URL"])
         gateway = os.environ["AEGIS_GATEWAY_URL"]
-        zap = Zap(zap_client, Forwarder(os.environ["AEGIS_FORWARDER_ADDRESS"], 8098))
+        zap = Zap(
+            partial(
+                connect,
+                os.environ["AEGIS_ZAP_URL"],
+                os.environ["AEGIS_ZAP_KEY"],
+                os.environ["AEGIS_ZAP_ROOT"],
+            ),
+            Forwarder(os.environ["AEGIS_FORWARDER_ADDRESS"], 8098, served()),
+        )
         runner = Runner(control, backends, targets, gateway, callbacks, BEAT.touch, zap=zap)
         while True:
             BEAT.touch()

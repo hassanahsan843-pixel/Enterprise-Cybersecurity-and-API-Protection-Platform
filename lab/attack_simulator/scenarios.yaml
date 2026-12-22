@@ -89,7 +89,7 @@ scenarios:
   - { name: Undocumented method, spec: 9, owasp: API9, as: customer-100, method: DELETE, path: /api/v1/accounts/acc-1001, expect: 405, reason: METHOD_NOT_ALLOWED }
 
   # --- server side request forgery ---
-  - { name: Webhook aimed at the admin API, spec: 11, owasp: API7, as: customer-100, method: POST, path: /api/v1/webhooks/test, json: { callback_url: "http://bank-a-admin:8000/api/v1/admin/users" }, direct: 200, leaks: ID-000-200, expect: 422, reason: BODY_SCHEMA_INVALID }
+  - { name: Webhook aimed at the admin API, spec: 11, owasp: API7, as: customer-100, method: POST, path: /api/v1/webhooks/test, json: { callback_url: "https://bank-a-admin:8000/api/v1/admin/users" }, direct: 200, leaks: ID-000-200, expect: 422, reason: BODY_SCHEMA_INVALID }
 
   # --- evasion ---
   - { name: Matrix parameter in the path, owasp: API8, as: customer-100, path: "/api/v1/accounts;x=1/acc-1001", expect: 400, reason: AMBIGUOUS_PATH }

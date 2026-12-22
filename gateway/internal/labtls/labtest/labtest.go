@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -58,10 +59,15 @@ func Pool(t testing.TB, ctx context.Context, url string) *pgxpool.Pool {
 	return pool
 }
 
-// Redis connects to addr over TLS.
+// Redis connects to addr as the gateway does, and waits for the open connections.
 func Redis(t testing.TB, addr, password string) *redis.Client {
 	t.Helper()
-	c := redis.NewClient(&redis.Options{Addr: addr, Password: password, TLSConfig: TLS(t)})
+	c := labtls.Redis(addr, password, TLS(t))
 	t.Cleanup(func() { _ = c.Close() })
+	for end := time.Now().Add(10 * time.Second); c.PoolStats().IdleConns < labtls.RedisIdle; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("only %d connections to Redis opened", c.PoolStats().IdleConns)
+		}
+	}
 	return c
 }

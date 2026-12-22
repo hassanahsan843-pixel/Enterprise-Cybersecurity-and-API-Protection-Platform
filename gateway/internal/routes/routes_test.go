@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	clusterv3 "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
+	tlsv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
 	"github.com/envoyproxy/go-control-plane/pkg/resource/v3"
 	"google.golang.org/grpc"
 
@@ -96,5 +97,28 @@ func TestBackendsAreCappedAndEjected(t *testing.T) {
 	}
 	if out.GetMaxEjectionPercent().GetValue() != 100 {
 		t.Errorf("a backend's only host could not be taken out: %v", out)
+	}
+}
+
+// Requests carry customers' tokens: only TLS, and only to the registered name.
+func TestBackendsMustProveTheirName(t *testing.T) {
+	c, err := cluster(policy.Upstream{Name: "bank", Host: "bank.test", Port: 8000}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got tlsv3.UpstreamTlsContext
+	if err := c.GetTransportSocket().GetTypedConfig().UnmarshalTo(&got); err != nil {
+		t.Fatal("no TLS to the backend: ", err)
+	}
+	check := got.GetCommonTlsContext().GetValidationContext()
+	names := check.GetMatchTypedSubjectAltNames()
+	if len(names) != 1 || names[0].GetMatcher().GetExact() != "bank.test" || got.GetSni() != "bank.test" {
+		t.Errorf("the backend's name is not checked: %v", names)
+	}
+	if check.GetTrustedCa().GetFilename() == "" || check.GetTrustChainVerification() != tlsv3.CertificateValidationContext_VERIFY_TRUST_CHAIN {
+		t.Error("any certificate would do")
+	}
+	if got.GetCommonTlsContext().GetTlsParams().GetTlsMinimumProtocolVersion() < tlsv3.TlsParameters_TLSv1_2 {
+		t.Error("old protocol versions are accepted")
 	}
 }

@@ -12,7 +12,7 @@ from fastapi import FastAPI, HTTPException
 from jwt.algorithms import RSAAlgorithm
 from pydantic import BaseModel
 
-BASE = "http://issuer:8000"
+BASE = "https://issuer:8000"
 REALMS = ("platform", "bank-a", "bank-b")
 KEYS = {r: rsa.generate_private_key(public_exponent=65537, key_size=3072) for r in (*REALMS, "rogue")}
 

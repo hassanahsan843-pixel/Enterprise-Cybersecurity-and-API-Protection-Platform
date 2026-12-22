@@ -65,11 +65,12 @@ test("from a new API to an investigated incident", async ({ browser, request }) 
   const customer = await token(request, `e2e-customer-${run}`, { roles: ["customer"] });
   await test.step("generate test traffic", async () => {
     // Allowed through to the bank, which has no such page: 404 from the backend,
-    // on every gateway, once the bundle is everywhere.
+    // on every gateway, once the bundle is everywhere. Several rounds: six calls
+    // alone can all meet the same gateway.
     await expect
       .poll(async () => {
         const answers = new Set<number>();
-        for (let i = 0; i < 6; i++) answers.add((await call(request, path, customer)).status());
+        for (let i = 0; i < 24; i++) answers.add((await call(request, path, customer)).status());
         return [...answers];
       }, { timeout: 30_000 })
       .toEqual([404]);

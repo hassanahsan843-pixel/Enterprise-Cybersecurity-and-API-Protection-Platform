@@ -12,7 +12,7 @@
   "failureFactor": 5,
   "waitIncrementSeconds": 30,
   "maxFailureWaitSeconds": 300,
-  "passwordPolicy": "length(14) and notUsername and notEmail",
+  "passwordPolicy": "length(14) and notUsername and notEmail and passwordBlacklist(leaked.txt) and regexPattern((?i)(?!.*(aegis|keycloak|gateway|console|operator|analyst|platform|password|bank-a|bank-b|bank a|bank b)).*)",
   "otpPolicyType": "totp",
   "otpPolicyAlgorithm": "HmacSHA1",
   "otpPolicyDigits": 6,

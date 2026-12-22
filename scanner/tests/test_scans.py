@@ -269,6 +269,21 @@ def run(bank, work, proceed=lambda: True, address="10.9.0.5"):
     return sent
 
 
+def test_connections_check_the_backends_name():
+    """They go to an address, so without this any certificate for that address would do."""
+    bank = Bank()
+    run(bank, job())
+    assert len(bank.requests) > 5
+    assert {(r.url.scheme, r.url.host, r.extensions["sni_hostname"]) for r in bank.requests} == {
+        ("https", "10.9.0.5", "bank")
+    }
+    bank = Bank()
+    run(bank, job(route="gateway", virtual_host="bank-a.lab.test"))
+    proof, *scan = bank.requests
+    assert (proof.url.host, proof.extensions["sni_hostname"]) == ("10.9.0.5", "bank")
+    assert {(r.url.host, r.extensions["sni_hostname"]) for r in scan} == {("envoy", "envoy")}
+
+
 def test_report():
     bank = Bank()
     sent = run(bank, job())

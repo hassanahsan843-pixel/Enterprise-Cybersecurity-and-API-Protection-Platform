@@ -26,6 +26,11 @@ P = "/api/v1"
 EXPECTED = {
     ("GET", f"{P}/auth/me"): None,
     ("POST", f"{P}/auth/logout"): None,
+    ("GET", f"{P}/auth/sessions"): None,
+    ("POST", f"{P}/auth/sessions/end-others"): None,
+    ("DELETE", f"{P}/auth/sessions/{{session_id}}"): None,
+    ("POST", f"{P}/members/{{member_id}}/log-out"): "members:write",
+    ("POST", f"{P}/platform/members/{{member_id}}/log-out"): "platform-members:write",
     ("GET", f"{P}/members"): "members:read",
     ("POST", f"{P}/members"): "members:write",
     ("DELETE", f"{P}/members/{{member_id}}"): "members:write",
@@ -135,7 +140,7 @@ def test_every_route_is_covered():
 
 
 def url(path: str) -> str:
-    return path.format(api_id=uuid4(), scan_id=uuid4(), key="0" * 16, alert_id=uuid4(), suppression_id=uuid4(), rule="none", credential_id=uuid4(), event_id=uuid4(), policy_id=uuid4(), member_id=uuid4(), name="none", tenant_id=uuid4(), model_id=uuid4(), incident_id=uuid4(), response_id=uuid4(), block_id=uuid4(),
+    return path.format(session_id=uuid4(), api_id=uuid4(), scan_id=uuid4(), key="0" * 16, alert_id=uuid4(), suppression_id=uuid4(), rule="none", credential_id=uuid4(), event_id=uuid4(), policy_id=uuid4(), member_id=uuid4(), name="none", tenant_id=uuid4(), model_id=uuid4(), incident_id=uuid4(), response_id=uuid4(), block_id=uuid4(),
                        version=1, decision="approve", state="suspend")  # fmt: skip
 
 

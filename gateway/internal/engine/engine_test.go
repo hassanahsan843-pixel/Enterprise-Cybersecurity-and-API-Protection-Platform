@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -88,16 +89,20 @@ func (w *world) load(tenants ...policy.TenantSpec) error {
 	return err
 }
 
+func trusting(server *httptest.Server) *tls.Config {
+	return server.Client().Transport.(*http.Transport).TLSClientConfig
+}
+
 func newWorld(t *testing.T) *world {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
 	set := jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: key.Public(), KeyID: "1", Use: "sig", Algorithm: "ES256"}}}
-	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) { _ = json.NewEncoder(rw).Encode(set) }))
+	server := httptest.NewTLSServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) { _ = json.NewEncoder(rw).Encode(set) }))
 	t.Cleanup(server.Close)
 	w := &world{t: t, key: key, issuer: server.URL, limiter: &fakeLimiter{Limiter: ratelimit.New(nil)}, pepper: []byte("pepper"), life: time.Hour}
-	w.engine = &Engine{Verifier: auth.NewVerifier(auth.NewKeys(), w.pepper), Limiter: w.limiter,
+	w.engine = &Engine{Verifier: auth.NewVerifier(auth.NewKeys(trusting(server)), w.pepper), Limiter: w.limiter,
 		Flood: ratelimit.NewLocal(), FloodRate: 1000, FloodBurst: 1000}
 	if err := w.load(w.tenant("a", standardPolicies), w.tenant("b", standardPolicies)); err != nil {
 		t.Fatal(err)

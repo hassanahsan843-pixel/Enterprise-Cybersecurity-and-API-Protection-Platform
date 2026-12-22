@@ -199,3 +199,17 @@ async def test_conflicts_reveal_nothing(admin):
     await admin.post(f"{B}/apis", json=body)
     reply = await admin.post(f"{B}/apis", json=body)
     assert reply.status_code == 409 and reply.json() == {"detail": "Conflicts with an existing record"}
+
+
+async def test_signing_keys_come_over_tls_only():
+    """Whoever could alter an answer over plain HTTP would decide which tokens are genuine."""
+    issuer = {"issuer": "https://i.test", "audience": "api", "jwks_url": "http://i.test/jwks"}
+    body = {
+        "slug": f"t-{uuid4().hex[:12]}",
+        "name": "t",
+        "hosts": [f"{uuid4().hex}.test"],
+        "issuers": [issuer],
+    }
+    async with as_role("super_admin") as c:
+        reply = await c.post(f"{B}/tenants", json=body)
+    assert reply.status_code == 422 and "jwks_url" in reply.text

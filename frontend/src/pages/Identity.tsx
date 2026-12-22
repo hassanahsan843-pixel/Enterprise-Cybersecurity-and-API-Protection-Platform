@@ -34,6 +34,9 @@ function Members() {
             { label: "Logged in", value: (m) => (m.subject ? "yes" : "invited") },
             { label: "Added by", value: (m) => m.created_by },
             { label: "Added", value: (m) => when(m.created_at) },
+            { label: "Sessions", value: (m) => (writes && m.subject ? (
+              <button onClick={() => act.run(() => send("POST", `/members/${m.id}/log-out`))}>Log out everywhere</button>
+            ) : null) },
             { label: "", value: (m) => (writes && m.role === "security_analyst" ? (
               <button onClick={() => act.run(() => send("DELETE", `/members/${m.id}`))}>Remove</button>
             ) : null) },

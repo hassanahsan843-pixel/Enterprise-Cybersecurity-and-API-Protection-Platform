@@ -84,7 +84,7 @@ members = _t(
     _c("created_by"), _ts("created_at"),
 )  # fmt: skip
 sessions = _t(
-    "operator_sessions", _c("id_hash"), _c("member_id", Uuid), _c("idp_session"), _c("csrf"),
+    "operator_sessions", _id(), _c("client"), _c("id_hash"), _c("member_id", Uuid), _c("idp_session"), _c("csrf"),
     _c("refresh_token"), _ts("auth_time"), _ts("created_at"), _ts("last_seen"), _ts("refreshed_at"),
 )  # fmt: skip
 overrides = _t(

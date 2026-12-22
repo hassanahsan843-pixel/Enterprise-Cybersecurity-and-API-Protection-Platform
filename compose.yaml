@@ -26,14 +26,14 @@ services:
     # minute when quiet: at most about a minute of data is lost with the disk.
     # restore_command is only used while recovering (dev.py restore-drill).
     # Network connections need TLS (database/tls.sh).
-    entrypoint:
+    entrypoint: &postgres-entrypoint
       - sh
       - /tls.sh
       - sh
       - -c
       - mkdir -p /backup/wal /backup/base && chown postgres:postgres /backup /backup/wal /backup/base && exec docker-entrypoint.sh "$$@"
       - postgres-with-archive
-    command:
+    command: &postgres-command
       - postgres
       - -c
       - wal_level=replica
@@ -120,20 +120,10 @@ services:
       AEGIS_TLS_CERT: ${AEGIS_IDENTITY_DB_CERT:?}
       AEGIS_TLS_KEY: ${AEGIS_IDENTITY_DB_KEY:?}
     networks: [identity]
-    entrypoint: [sh, /tls.sh, docker-entrypoint.sh]
-    command:
-      - postgres
-      - -c
-      - ssl=on
-      - -c
-      - ssl_min_protocol_version=TLSv1.2
-      - -c
-      - ssl_cert_file=/run/tls/server.crt
-      - -c
-      - ssl_key_file=/run/tls/server.key
-      - -c
-      - hba_file=/run/tls/pg_hba.conf
-    volumes: [identity:/var/lib/postgresql, ./database/tls.sh:/tls.sh:ro]
+    # Backed up the same way as the platform's database, to a volume of its own.
+    entrypoint: *postgres-entrypoint
+    command: *postgres-command
+    volumes: [identity:/var/lib/postgresql, ./database/tls.sh:/tls.sh:ro, identity-backups:/backup]
     healthcheck:
       test: [CMD, pg_isready, -h, 127.0.0.1, -U, keycloak, -d, keycloak]
       interval: 2s
@@ -154,7 +144,9 @@ services:
       KC_HTTPS_CERTIFICATE_FILE: /tmp/tls/cert.pem
       KC_HTTPS_CERTIFICATE_KEY_FILE: /tmp/tls/key.pem
       KC_HTTPS_PROTOCOLS: TLSv1.3,TLSv1.2
+      # Health only, asked from inside the container: not reachable from any network.
       KC_HTTP_MANAGEMENT_SCHEME: http
+      KC_HTTP_MANAGEMENT_HOST: 127.0.0.1
       KC_TRUSTSTORE_PATHS: /tmp/tls/ca.pem
       KC_HOSTNAME: https://127.0.0.1:18081
       KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
@@ -171,7 +163,7 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     healthcheck:
-      test: [CMD-SHELL, "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.0\r\n\r\n' >&3 && grep -q '200 OK' <&3"]
+      test: [CMD-SHELL, "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3 && grep -q '200 OK' <&3"]
       interval: 3s
       retries: 60
     depends_on: { identity-db: { condition: service_healthy } }
@@ -477,10 +469,14 @@ services:
       AEGIS_GATEWAY_URL: https://envoy:8080
       # Where a backend ends up if it calls any address it is given.
       AEGIS_CALLBACK_URL: http://scanner:8099
-      AEGIS_ZAP_URL: http://zap:8090
+      AEGIS_ZAP_URL: https://zap:8090
+      AEGIS_ZAP_ROOT: /zap-root/root.pem # ZAP writes it when it starts
+      AEGIS_TLS_CERT: ${AEGIS_SCANNER_CERT:?}
+      AEGIS_TLS_KEY: ${AEGIS_SCANNER_KEY:?}
       AEGIS_ZAP_KEY: ${AEGIS_ZAP_KEY:?run scripts/dev.py env}
       AEGIS_FORWARDER_ADDRESS: 10.213.2.2
     networks: { scan: {}, lab: {}, zap: { ipv4_address: 10.213.2.2 } }
+    volumes: ["zap-root:/zap-root:ro"]
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]
@@ -496,10 +492,12 @@ services:
     entrypoint: [sh, -c]
     command:
       - >-
-        exec zap.sh -Xmx1g -daemon -silent -host 0.0.0.0 -port 8090 -config "api.key=$$AEGIS_ZAP_KEY"
+        exec zap.sh -Xmx1g -daemon -silent -host 0.0.0.0 -port 8090 -certpubdump /zap-root/root.pem -config "api.key=$$AEGIS_ZAP_KEY"
         -config "api.addrs.addr.name=10\\.213\\.2\\.2|127\\.0\\.0\\.1|zap|localhost" -config api.addrs.addr.regex=true
     environment: { AEGIS_ZAP_KEY: "${AEGIS_ZAP_KEY:?}" }
-    networks: [zap]
+    networks: { zap: { ipv4_address: 10.213.2.3 } } # never the scanner's, whichever starts first
+    # Its own authority, new at every start: the public half, for the scanner.
+    volumes: ["zap-root:/zap-root"]
     read_only: true
     # Replies of backends stay in memory, and are deleted after each scan.
     tmpfs: [/tmp, "/home/zap/.ZAP:uid=1000,gid=1000,mode=700"]
@@ -507,7 +505,7 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     healthcheck:
-      test: [CMD, curl, -sf, -o, /dev/null, "http://localhost:8090/"]
+      test: [CMD, curl, -sf, --cacert, /zap-root/root.pem, -o, /dev/null, "https://localhost:8090/"]
       interval: 3s
       timeout: 5s
       retries: 60
@@ -564,7 +562,12 @@ services:
 
   issuer:
     <<: *lab
-    command: [uvicorn, "lab.token_issuer:app", --host, 0.0.0.0, --port, "8000", --log-level, warning]
+    environment:
+      AEGIS_CA_CERT: ${AEGIS_CA_CERT:?}
+      AEGIS_TLS_CERT: ${AEGIS_ISSUER_CERT:?}
+      AEGIS_TLS_KEY: ${AEGIS_ISSUER_KEY:?}
+    tmpfs: [/tmp]
+    command: [python, -m, lab.serve, "lab.token_issuer:app"]
     networks: [core, lab]
 
   # The lab's internet: a business partner, and a server of an attacker.
@@ -580,19 +583,47 @@ services:
   # Tenant A runs the vulnerable bank, tenant B the secured one.
   bank-a-customer:
     <<: *lab
-    environment: { HTTP_PROXY: "http://10.213.0.250:3128", HTTPS_PROXY: "http://10.213.0.250:3128", NO_PROXY: "issuer,bank-a-admin,scanner" }
-    command: [uvicorn, "lab.vulnerable_apis.customer:app", --host, 0.0.0.0, --port, "8000", --log-level, warning]
+    # A second name, which its certificate lacks: Envoy must refuse to use it.
+    networks: { lab: { aliases: [impostor] } }
+    environment:
+      HTTP_PROXY: http://10.213.0.250:3128
+      HTTPS_PROXY: http://10.213.0.250:3128
+      NO_PROXY: issuer,bank-a-admin,scanner
+      AEGIS_CA_CERT: ${AEGIS_CA_CERT:?}
+      AEGIS_TLS_CERT: ${AEGIS_BANK_A_CUSTOMER_CERT:?}
+      AEGIS_TLS_KEY: ${AEGIS_BANK_A_CUSTOMER_KEY:?}
+    tmpfs: [/tmp]
+    command: [python, -m, lab.serve, "lab.vulnerable_apis.customer:app"]
   bank-a-admin:
     <<: *lab
-    command: [uvicorn, "lab.vulnerable_apis.admin:app", --host, 0.0.0.0, --port, "8000", --log-level, warning]
+    environment:
+      AEGIS_CA_CERT: ${AEGIS_CA_CERT:?}
+      AEGIS_TLS_CERT: ${AEGIS_BANK_A_ADMIN_CERT:?}
+      AEGIS_TLS_KEY: ${AEGIS_BANK_A_ADMIN_KEY:?}
+    tmpfs: [/tmp]
+    command: [python, -m, lab.serve, "lab.vulnerable_apis.admin:app"]
   bank-b-customer:
     <<: *lab
-    environment: { BANK_ISSUER: "http://issuer:8000/bank-b", BANK_NAME: bank-b-customer, AEGIS_ASSERTION_PUBLIC_KEY: "${AEGIS_ASSERTION_PUBLIC_KEY:?}" }
-    command: [uvicorn, "lab.secured_apis.customer:app", --host, 0.0.0.0, --port, "8000", --log-level, warning]
+    environment:
+      BANK_ISSUER: https://issuer:8000/bank-b
+      BANK_NAME: bank-b-customer
+      AEGIS_ASSERTION_PUBLIC_KEY: ${AEGIS_ASSERTION_PUBLIC_KEY:?}
+      AEGIS_CA_CERT: ${AEGIS_CA_CERT:?}
+      AEGIS_TLS_CERT: ${AEGIS_BANK_B_CUSTOMER_CERT:?}
+      AEGIS_TLS_KEY: ${AEGIS_BANK_B_CUSTOMER_KEY:?}
+    tmpfs: [/tmp]
+    command: [python, -m, lab.serve, "lab.secured_apis.customer:app"]
   bank-b-admin:
     <<: *lab
-    environment: { BANK_ISSUER: "http://issuer:8000/bank-b", BANK_NAME: bank-b-admin, AEGIS_ASSERTION_PUBLIC_KEY: "${AEGIS_ASSERTION_PUBLIC_KEY:?}" }
-    command: [uvicorn, "lab.secured_apis.admin:app", --host, 0.0.0.0, --port, "8000", --log-level, warning]
+    environment:
+      BANK_ISSUER: https://issuer:8000/bank-b
+      BANK_NAME: bank-b-admin
+      AEGIS_ASSERTION_PUBLIC_KEY: ${AEGIS_ASSERTION_PUBLIC_KEY:?}
+      AEGIS_CA_CERT: ${AEGIS_CA_CERT:?}
+      AEGIS_TLS_CERT: ${AEGIS_BANK_B_ADMIN_CERT:?}
+      AEGIS_TLS_KEY: ${AEGIS_BANK_B_ADMIN_KEY:?}
+    tmpfs: [/tmp]
+    command: [python, -m, lab.serve, "lab.secured_apis.admin:app"]
 
   # --- run on demand ---
   simulator:
@@ -630,10 +661,10 @@ services:
     profiles: [run]
     environment:
       AEGIS_CA_CERT: ${AEGIS_CA_CERT:?} # the lab authority, the only one trusted
-      AEGIS_MIGRATION_URL: postgresql+psycopg://aegis_owner:${AEGIS_OWNER_PASSWORD:?}@postgres/aegis_test
-      AEGIS_APP_URL: postgresql+asyncpg://aegis_app:${AEGIS_APP_PASSWORD:?}@postgres/aegis_test
-      AEGIS_PLATFORM_URL: postgresql+asyncpg://aegis_platform:${AEGIS_PLATFORM_PASSWORD:?}@postgres/aegis_test
-      TEST_INGEST_URL: postgresql+asyncpg://aegis_ingest:${AEGIS_INGEST_PASSWORD:?}@postgres/aegis_test
+      AEGIS_MIGRATION_URL: postgresql+psycopg://aegis_owner:${AEGIS_OWNER_PASSWORD:?}@postgres/${TEST_DATABASE:-aegis_test}
+      AEGIS_APP_URL: postgresql+asyncpg://aegis_app:${AEGIS_APP_PASSWORD:?}@postgres/${TEST_DATABASE:-aegis_test}
+      AEGIS_PLATFORM_URL: postgresql+asyncpg://aegis_platform:${AEGIS_PLATFORM_PASSWORD:?}@postgres/${TEST_DATABASE:-aegis_test}
+      TEST_INGEST_URL: postgresql+asyncpg://aegis_ingest:${AEGIS_INGEST_PASSWORD:?}@postgres/${TEST_DATABASE:-aegis_test}
       AEGIS_KEY_PEPPER: test-pepper-test-pepper-test-pepper-0
       AEGIS_GATEWAY_TOKEN: test-token-test-token-test-token-0000
       AEGIS_SCANNER_TOKEN: test-scanner-test-scanner-test-scanner
@@ -656,7 +687,7 @@ services:
     profiles: [run]
     networks: [edge, core, lab]
     volumes: ["./tests/load:/scripts:ro"]
-    environment: { AEGIS_CA_CERT: "${AEGIS_CA_CERT:?}" }
+    environment: { AEGIS_CA_CERT: "${AEGIS_CA_CERT:?}", P95_MS: "${LOAD_P95_MS:-100}" }
     # k6 trusts what SSL_CERT_FILE names: the lab authority, and nothing else.
     entrypoint:
       - sh
@@ -694,13 +725,15 @@ services:
         printf %s "$$AEGIS_OFFSITE_CERT" | base64 -d > /run/tls/cert.pem;
         printf %s "$$AEGIS_OFFSITE_KEY" | base64 -d > /run/tls/key.pem;
         printf %s "$$AEGIS_OFFSITE_PASSWORD" | htpasswd -iBc /run/tls/htpasswd postgres;
-        unset AEGIS_OFFSITE_KEY AEGIS_OFFSITE_PASSWORD;
+        printf %s "$$AEGIS_OFFSITE_IDENTITY_PASSWORD" | htpasswd -iB /run/tls/htpasswd identity;
+        unset AEGIS_OFFSITE_KEY AEGIS_OFFSITE_PASSWORD AEGIS_OFFSITE_IDENTITY_PASSWORD;
         exec rest-server --path /data --htpasswd-file /run/tls/htpasswd --append-only --private-repos
         --tls --tls-min-ver 1.3 --tls-cert /run/tls/cert.pem --tls-key /run/tls/key.pem
     environment:
       AEGIS_OFFSITE_CERT: ${AEGIS_OFFSITE_CERT:?}
       AEGIS_OFFSITE_KEY: ${AEGIS_OFFSITE_KEY:?}
       AEGIS_OFFSITE_PASSWORD: ${AEGIS_OFFSITE_PASSWORD:?}
+      AEGIS_OFFSITE_IDENTITY_PASSWORD: ${AEGIS_OFFSITE_IDENTITY_PASSWORD:?}
     networks: [offsite]
     volumes: [offsite:/data]
     tmpfs: [/run/tls, /tmp] # htpasswd needs a temporary directory
@@ -713,7 +746,7 @@ services:
 
   # Copies the backup volume to offsite every minute, encrypted with
   # AEGIS_BACKUP_PASSWORD before it leaves. Reads the volume, writes nothing.
-  backup-ship:
+  backup-ship: &ship
     image: &restic restic/restic:0.20.0@sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a
     entrypoint: [sh, /offsite.sh]
     command: [ship]
@@ -741,7 +774,7 @@ services:
 
   # Brings the newest off-site copy back into an empty backup volume
   # (dev.py restore-drill).
-  backup-restore:
+  backup-restore: &restore
     image: *restic
     profiles: [run]
     entrypoint: [sh, /offsite.sh]
@@ -755,6 +788,22 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     mem_limit: 256m
+
+  # The same for Keycloak's database, with a login and a key of its own: neither
+  # copier can read the other's backups, on this machine or in the store.
+  identity-backup-ship:
+    <<: *ship
+    environment: &restic-identity
+      RESTIC_REPOSITORY: rest:https://offsite:8000/identity/
+      RESTIC_REST_USERNAME: identity
+      RESTIC_REST_PASSWORD: ${AEGIS_OFFSITE_IDENTITY_PASSWORD:?}
+      RESTIC_PASSWORD: ${AEGIS_IDENTITY_BACKUP_PASSWORD:?}
+      AEGIS_CA_CERT: ${AEGIS_CA_CERT:?}
+    volumes: [./database/offsite.sh:/offsite.sh:ro, identity-backups:/backup:ro]
+  identity-backup-restore:
+    <<: *restore
+    environment: *restic-identity
+    volumes: [./database/offsite.sh:/offsite.sh:ro, identity-backups:/backup]
 
   prometheus:
     image: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
@@ -912,9 +961,12 @@ volumes:
   backups: # base backups and archived WAL
   offsite: # the off-site store's encrypted copies
   identity:
+  identity-backups:
   kafka:
   opensearch:
   bundle: # policies, and events saved while Kafka is away
   routes:
+  zap-root: # in memory, a certificate and no key
+    driver_opts: { type: tmpfs, device: tmpfs, o: mode=1777 }
   sockets: # in memory, and writable by the different users of Envoy and the gateway
     driver_opts: { type: tmpfs, device: tmpfs, o: mode=1777 }

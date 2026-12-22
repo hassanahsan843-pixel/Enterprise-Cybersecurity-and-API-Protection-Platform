@@ -22,6 +22,8 @@ from app.tables import audit_logs, members, sessions, tenants
 SECURE = settings.public_url.startswith("https://")
 COOKIE = "__Host-aegis" if SECURE else "aegis_session"
 IDLE, ABSOLUTE = timedelta(minutes=30), timedelta(hours=8)
+# Per person. One login more ends the session that was idle longest.
+MAX_SESSIONS = 5
 RECENT = timedelta(minutes=10)
 # How often the provider is asked whether a login still stands, and how long
 # a session survives without an answer.
@@ -84,6 +86,7 @@ class Operator:
     auth_time: datetime
     csrf: str
     session: str  # hash of the session ID
+    member: UUID
 
     @property
     def tenant_id(self) -> UUID:
@@ -161,7 +164,7 @@ async def current_operator(request: Request) -> Operator:
     return Operator(
         subject=row["subject"], email=row["email"], role=row["role"], tenant=row["tenant_id"],
         permissions=frozenset(ROLE_PERMISSIONS[row["role"]]), auth_time=row["auth_time"],
-        csrf=row["csrf"], session=row["id_hash"],
+        csrf=row["csrf"], session=row["id_hash"], member=row["member_id"],
     )  # fmt: skip
 
 

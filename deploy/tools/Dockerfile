@@ -7,6 +7,7 @@ RUN apk add --no-cache \
 # Not root. Group 0 because the Docker socket is root:root 660, and kind needs it;
 # access to that socket is root on the host in all but name, so only trusted commands
 # run here (dev.py's own).
-RUN adduser -D -u 10001 -G root -h /home/tools tools
-USER 10001
+ARG UID=10001
+RUN adduser -D -u "$UID" -G root -h /home/tools tools
+USER $UID
 WORKDIR /work

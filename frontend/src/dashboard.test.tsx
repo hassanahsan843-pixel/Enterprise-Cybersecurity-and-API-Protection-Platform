@@ -1,10 +1,13 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Me } from "./api";
 import { Fields } from "./components/ui";
 import { allowed } from "./nav";
+import { Account } from "./pages/Account";
 import { Events } from "./pages/Events";
 import { perMinute } from "./pages/Overview";
+import { Session } from "./session";
 
 const HOSTILE = [
   '<img src=x onerror="window.__owned=1">',
@@ -43,6 +46,32 @@ describe("event text is shown as text", () => {
     await waitFor(() => expect(screen.getByRole("table")).toBeTruthy());
     noMarkup(container);
     expect(container.textContent).toContain("<script>");
+  });
+});
+
+describe("your account", () => {
+  it("lists sessions, shows hostile browser names as text, and ends only the others", async () => {
+    const session = (id: string, client: string, current: boolean) => ({
+      id, client, current, created_at: "2026-12-18T10:00:00Z", last_seen: "2026-12-18T10:05:00Z",
+    });
+    let sessions = [session("mine", "Firefox", true), session("theirs", HOSTILE[0]!, false)];
+    const asked: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, options?: RequestInit) => {
+      if (options?.method && options.method !== "GET") {
+        asked.push(`${options.method} ${url.replace(/^.*\/auth/, "")}`);
+        sessions = sessions.filter((s) => s.current);
+        return new Response(null, { status: 204 });
+      }
+      return Response.json(sessions);
+    }));
+    const me = { subject: "s", email: "a@aegis.test", role: "super_admin", permissions: [], auth_time: "2026-12-18T10:00:00Z" };
+    const { container } = render(<Session.Provider value={me as unknown as Me}><Account /></Session.Provider>);
+    const end = await screen.findByRole("button", { name: "End" }); // one: not for this session
+    noMarkup(container);
+    fireEvent.click(end);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "End" })).toBeNull());
+    expect(asked).toEqual(["DELETE /sessions/theirs"]);
+    expect((screen.getByRole("button", { name: "End all other sessions" }) as HTMLButtonElement).disabled).toBe(true);
   });
 });
 

@@ -16,18 +16,37 @@ jobs:
   check:
     name: ${{ matrix.step }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 40 # e2e: attacks, load, then a real browser
+    timeout-minutes: 60 # e2e: attacks, load, then a real browser
+    env:
+      # A shared runner is several times slower than the machine the limit is for
+      # (docs/testing.md). What the load test says about correctness stays strict.
+      LOAD_P95_MS: 500
     strategy:
       fail-fast: false
       matrix:
-        step: [guard, lint, secrets, sast, deps, experiments, unit, e2e]
+        step: [guard, lint, secrets, sast, deps, experiments, unit, e2e, kube-gate]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      # Three cluster nodes on one machine need more file watchers than the default.
+      - name: File watchers for the cluster
+        if: matrix.step == 'kube-gate'
+        run: sudo sysctl -w fs.inotify.max_user_watches=524288 fs.inotify.max_user_instances=512
       - run: uv run --no-project scripts/dev.py ${{ matrix.step }}
       - name: Container logs
         if: failure() && (matrix.step == 'unit' || matrix.step == 'e2e')
         run: docker compose logs --tail 60
+      - name: Cluster state
+        if: failure() && matrix.step == 'kube-gate'
+        run: |
+          df -h /; free -m
+          node() { docker exec aegis-control-plane kubectl --kubeconfig /etc/kubernetes/admin.conf "$@" || true; }
+          node get pods -A -o wide
+          node get events -n aegis --sort-by=.lastTimestamp | tail -60
+          node describe nodes | grep -A12 "Allocated resources"
+          for pod in $(node get pods -n aegis --no-headers | awk '{split($2, r, "/"); if (r[1] != r[2] && $3 != "Completed") print $1}'); do
+            echo "== $pod"; node logs -n aegis "$pod" --all-containers --tail 40
+          done

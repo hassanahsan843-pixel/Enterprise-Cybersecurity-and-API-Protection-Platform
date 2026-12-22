@@ -191,14 +191,13 @@ The control plane checks a policy against the imported specifications before act
 
 ## Known limits
 
-- Every connection of the platform uses TLS from one lab authority ([ADR 0023](adr/0023-tls-everywhere.md)), except Envoy to the tenants' backends, Keycloak's management port and ZAP's API. Browsers outside the tests do not trust the lab authority.
+- Every connection of the platform uses TLS from one lab authority ([ADR 0023](adr/0023-tls-everywhere.md)), and so do the lab's backends and issuers. A backend that cannot serve TLS with a certificate for its own name cannot be protected: there is no plaintext option. Browsers outside the tests do not trust the lab authority.
 - A backend is protected from direct calls only if it checks the assertion, as the secured bank does. The assertion does not cover the body.
 - "Two people" means two accounts. The platform administrator must make sure they belong to different people.
 - The lab's operators share one password and one-time code secret. They are fictional; never reuse this setup.
 - Keycloak's administration pages are reachable on the developer's machine. They must not be in production.
-- Someone who controls the database owner account can rewrite the whole audit chain. Detecting that needs a copy kept elsewhere (G6).
+- Someone who controls the database owner account can rewrite the whole audit chain. The off-site copies, which the platform cannot change, would show it.
 - Replies are inspected only on routes with a `response` policy or a reply rule, and only as uncompressed JSON up to 128 KB. Larger or other replies on those routes are refused.
-- When a server's address is reused, requests can reach the wrong backend for a few seconds. Backends that check the assertion refuse them. TLS to backends with verified names would close this; it is not built (ADR 0023).
 - A dry run covers at most the latest 5,000 requests, and cannot repeat decisions that depend on a token or body.
 - Only OpenAPI 3.0 and JSON bodies up to 64 KB. Schemas using `allOf`, `anyOf` or `oneOf` keep undeclared fields unless they say `additionalProperties: false`.
 - Outbound HTTPS is controlled by name and port only. Backends on one network can reach each other.

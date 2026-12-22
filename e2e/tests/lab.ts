@@ -2,7 +2,7 @@ import { createHmac, randomUUID } from "node:crypto";
 import { expect, type APIRequestContext, type Browser, type Page } from "@playwright/test";
 
 export const GATEWAY = "https://envoy:8080";
-export const ISSUER = "http://issuer:8000";
+export const ISSUER = "https://issuer:8000";
 export const BANK_A = { Host: "bank-a.lab.test" };
 export const run = randomUUID().slice(0, 8);
 

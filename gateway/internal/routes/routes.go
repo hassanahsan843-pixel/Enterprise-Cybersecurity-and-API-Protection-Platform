@@ -18,8 +18,10 @@ import (
 	clusterv3 "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	endpointv3 "github.com/envoyproxy/go-control-plane/envoy/config/endpoint/v3"
+	tlsv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
 	httpv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/upstreams/http/v3"
 	discoveryv3 "github.com/envoyproxy/go-control-plane/envoy/service/discovery/v3"
+	matcherv3 "github.com/envoyproxy/go-control-plane/envoy/type/matcher/v3"
 	"github.com/envoyproxy/go-control-plane/pkg/cache/types"
 	"github.com/envoyproxy/go-control-plane/pkg/cache/v3"
 	"github.com/envoyproxy/go-control-plane/pkg/resource/v3"
@@ -35,6 +37,8 @@ import (
 const (
 	interval  = 2 * time.Second
 	protocols = "envoy.extensions.upstreams.http.v3.HttpProtocolOptions"
+	// Envoy's own file (compose.yaml): the authorities whose backends it accepts.
+	authorities = "/tls/ca.pem"
 )
 
 type Resolver interface {
@@ -203,6 +207,33 @@ var breakers = &clusterv3.CircuitBreakers{Thresholds: []*clusterv3.CircuitBreake
 	MaxRetries:         wrapperspb.UInt32(3),
 }}}
 
+// secure makes Envoy talk TLS to a backend and check that its certificate is for
+// the registered name. There is no plaintext alternative: a request carries the
+// customer's token. It also means that an address someone else took over, even
+// one in the permitted network, gets nothing.
+func secure(host string) (*corev3.TransportSocket, error) {
+	settings, err := anypb.New(&tlsv3.UpstreamTlsContext{
+		Sni: host,
+		CommonTlsContext: &tlsv3.CommonTlsContext{
+			TlsParams: &tlsv3.TlsParameters{TlsMinimumProtocolVersion: tlsv3.TlsParameters_TLSv1_2},
+			ValidationContextType: &tlsv3.CommonTlsContext_ValidationContext{ValidationContext: &tlsv3.CertificateValidationContext{
+				TrustedCa: &corev3.DataSource{Specifier: &corev3.DataSource_Filename{Filename: authorities}},
+				MatchTypedSubjectAltNames: []*tlsv3.SubjectAltNameMatcher{{
+					SanType: tlsv3.SubjectAltNameMatcher_DNS,
+					Matcher: &matcherv3.StringMatcher{MatchPattern: &matcherv3.StringMatcher_Exact{Exact: host}},
+				}},
+			}},
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &corev3.TransportSocket{
+		Name:       "envoy.transport_sockets.tls",
+		ConfigType: &corev3.TransportSocket_TypedConfig{TypedConfig: settings},
+	}, nil
+}
+
 func cluster(u policy.Upstream, addresses []netip.Addr) (*clusterv3.Cluster, error) {
 	options, err := anypb.New(&httpv3.HttpProtocolOptions{
 		// Drop idle connections before the backend does. Closing at the same
@@ -212,6 +243,10 @@ func cluster(u policy.Upstream, addresses []netip.Addr) (*clusterv3.Cluster, err
 			ProtocolConfig: &httpv3.HttpProtocolOptions_ExplicitHttpConfig_HttpProtocolOptions{HttpProtocolOptions: &corev3.Http1ProtocolOptions{}},
 		}},
 	})
+	if err != nil {
+		return nil, err
+	}
+	socket, err := secure(u.Host)
 	if err != nil {
 		return nil, err
 	}
@@ -228,6 +263,7 @@ func cluster(u policy.Upstream, addresses []netip.Addr) (*clusterv3.Cluster, err
 		ClusterDiscoveryType:          &clusterv3.Cluster_Type{Type: clusterv3.Cluster_STATIC},
 		ConnectTimeout:                durationpb.New(time.Second),
 		TypedExtensionProtocolOptions: map[string]*anypb.Any{protocols: options},
+		TransportSocket:               socket,
 		CircuitBreakers:               breakers,
 		OutlierDetection:              ejection,
 		LoadAssignment: &endpointv3.ClusterLoadAssignment{

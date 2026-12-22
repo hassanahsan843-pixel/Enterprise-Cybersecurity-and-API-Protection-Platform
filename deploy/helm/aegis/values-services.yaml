@@ -514,6 +514,10 @@ services:
         secret: AEGIS_CA_CERT
       - name: AEGIS_SCANNER_TOKEN
         secret: AEGIS_SCANNER_TOKEN
+      - name: AEGIS_TLS_CERT
+        secret: AEGIS_SCANNER_CERT
+      - name: AEGIS_TLS_KEY
+        secret: AEGIS_SCANNER_KEY
       - name: AEGIS_ZAP_KEY
         secret: AEGIS_ZAP_KEY
       - name: AEGIS_CALLBACK_URL
@@ -528,8 +532,10 @@ services:
         value: envoy
       - name: AEGIS_UPSTREAM_NETWORKS
         value: $(AEGIS_BACKEND_NETWORK)
+      - name: AEGIS_ZAP_ROOT
+        value: /zap-root/root.pem
       - name: AEGIS_ZAP_URL
-        value: http://zap:8090
+        value: https://zap:8090
       user: 65532
       readOnly: true
       resources:
@@ -543,10 +549,13 @@ services:
         - -m
         - scanner.healthcheck
       mounts:
+      - name: zap-root
+        path: /zap-root
       - name: tmp
         path: /tmp
     volumes:
       tmp: {}
+      zap-root: {}
     services:
       scanner:
         callback: 8099
@@ -832,6 +841,8 @@ services:
         value: /tmp/tls/key.pem
       - name: KC_HTTPS_PROTOCOLS
         value: TLSv1.3,TLSv1.2
+      - name: KC_HTTP_MANAGEMENT_HOST
+        value: 127.0.0.1
       - name: KC_HTTP_MANAGEMENT_SCHEME
         value: http
       - name: KC_TRUSTSTORE_PATHS
@@ -848,7 +859,7 @@ services:
         exec:
         - sh
         - -c
-        - "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.0\r\n\r\n' >&3 && grep -q '200 OK' <&3"
+        - "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3 && grep -q '200 OK' <&3"
     volumes: {}
     services:
       keycloak:
@@ -865,26 +876,32 @@ services:
     containers:
     - name: issuer
       image: aegis-lab
-      env: []
+      env:
+      - name: AEGIS_CA_CERT
+        secret: AEGIS_CA_CERT
+      - name: AEGIS_TLS_CERT
+        secret: AEGIS_ISSUER_CERT
+      - name: AEGIS_TLS_KEY
+        secret: AEGIS_ISSUER_KEY
       user: 65532
       readOnly: true
       resources:
         cpu: 50m
         memory: 256Mi
       args:
-      - uvicorn
+      - python
+      - -m
+      - lab.serve
       - lab.token_issuer:app
-      - --host
-      - 0.0.0.0
-      - --port
-      - '8000'
-      - --log-level
-      - warning
       ports:
         http: 8000
       probe:
         tcp: 8000
-    volumes: {}
+      mounts:
+      - name: tmp
+        path: /tmp
+    volumes:
+      tmp: {}
     services:
       issuer:
         http: 8000
@@ -899,6 +916,12 @@ services:
     - name: bank-a-customer
       image: aegis-lab
       env:
+      - name: AEGIS_CA_CERT
+        secret: AEGIS_CA_CERT
+      - name: AEGIS_TLS_CERT
+        secret: AEGIS_BANK_A_CUSTOMER_CERT
+      - name: AEGIS_TLS_KEY
+        secret: AEGIS_BANK_A_CUSTOMER_KEY
       - name: HTTPS_PROXY
         value: http://egress:3128
       - name: HTTP_PROXY
@@ -911,19 +934,19 @@ services:
         cpu: 50m
         memory: 256Mi
       args:
-      - uvicorn
+      - python
+      - -m
+      - lab.serve
       - lab.vulnerable_apis.customer:app
-      - --host
-      - 0.0.0.0
-      - --port
-      - '8000'
-      - --log-level
-      - warning
       ports:
         http: 8000
       probe:
         tcp: 8000
-    volumes: {}
+      mounts:
+      - name: tmp
+        path: /tmp
+    volumes:
+      tmp: {}
     services:
       bank-a-customer:
         http: 8000
@@ -937,26 +960,32 @@ services:
     containers:
     - name: bank-a-admin
       image: aegis-lab
-      env: []
+      env:
+      - name: AEGIS_CA_CERT
+        secret: AEGIS_CA_CERT
+      - name: AEGIS_TLS_CERT
+        secret: AEGIS_BANK_A_ADMIN_CERT
+      - name: AEGIS_TLS_KEY
+        secret: AEGIS_BANK_A_ADMIN_KEY
       user: 65532
       readOnly: true
       resources:
         cpu: 50m
         memory: 256Mi
       args:
-      - uvicorn
+      - python
+      - -m
+      - lab.serve
       - lab.vulnerable_apis.admin:app
-      - --host
-      - 0.0.0.0
-      - --port
-      - '8000'
-      - --log-level
-      - warning
       ports:
         http: 8000
       probe:
         tcp: 8000
-    volumes: {}
+      mounts:
+      - name: tmp
+        path: /tmp
+    volumes:
+      tmp: {}
     services:
       bank-a-admin:
         http: 8000
@@ -973,8 +1002,14 @@ services:
       env:
       - name: AEGIS_ASSERTION_PUBLIC_KEY
         secret: AEGIS_ASSERTION_PUBLIC_KEY
+      - name: AEGIS_CA_CERT
+        secret: AEGIS_CA_CERT
+      - name: AEGIS_TLS_CERT
+        secret: AEGIS_BANK_B_CUSTOMER_CERT
+      - name: AEGIS_TLS_KEY
+        secret: AEGIS_BANK_B_CUSTOMER_KEY
       - name: BANK_ISSUER
-        value: http://issuer:8000/bank-b
+        value: https://issuer:8000/bank-b
       - name: BANK_NAME
         value: bank-b-customer
       user: 65532
@@ -983,19 +1018,19 @@ services:
         cpu: 50m
         memory: 256Mi
       args:
-      - uvicorn
+      - python
+      - -m
+      - lab.serve
       - lab.secured_apis.customer:app
-      - --host
-      - 0.0.0.0
-      - --port
-      - '8000'
-      - --log-level
-      - warning
       ports:
         http: 8000
       probe:
         tcp: 8000
-    volumes: {}
+      mounts:
+      - name: tmp
+        path: /tmp
+    volumes:
+      tmp: {}
     services:
       bank-b-customer:
         http: 8000
@@ -1012,8 +1047,14 @@ services:
       env:
       - name: AEGIS_ASSERTION_PUBLIC_KEY
         secret: AEGIS_ASSERTION_PUBLIC_KEY
+      - name: AEGIS_CA_CERT
+        secret: AEGIS_CA_CERT
+      - name: AEGIS_TLS_CERT
+        secret: AEGIS_BANK_B_ADMIN_CERT
+      - name: AEGIS_TLS_KEY
+        secret: AEGIS_BANK_B_ADMIN_KEY
       - name: BANK_ISSUER
-        value: http://issuer:8000/bank-b
+        value: https://issuer:8000/bank-b
       - name: BANK_NAME
         value: bank-b-admin
       user: 65532
@@ -1022,19 +1063,19 @@ services:
         cpu: 50m
         memory: 256Mi
       args:
-      - uvicorn
+      - python
+      - -m
+      - lab.serve
       - lab.secured_apis.admin:app
-      - --host
-      - 0.0.0.0
-      - --port
-      - '8000'
-      - --log-level
-      - warning
       ports:
         http: 8000
       probe:
         tcp: 8000
-    volumes: {}
+      mounts:
+      - name: tmp
+        path: /tmp
+    volumes:
+      tmp: {}
     services:
       bank-b-admin:
         http: 8000

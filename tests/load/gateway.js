@@ -44,7 +44,9 @@ export const options = {
       ? {}
       : {
           dropped_iterations: ["count<50"] /* k6 fell behind: the numbers would be too good */,
-          via_gateway: ["p(95)<100"], // generous: shared laptops and CI runners vary
+          // For the reference laptop. CI's small shared runners set their own, which only
+          // catches a collapse; safety is judged the same everywhere.
+          via_gateway: [`p(95)<${Number(__ENV.P95_MS || 100)}`],
         }),
   },
   summaryTrendStats: ["med", "p(95)", "p(99)", "max"],
@@ -57,7 +59,7 @@ function token(sub, extra) {
     claims: { roles: ["customer"], customer_id: "cust-100", account_ids: ["acc-1001", "acc-1003"] },
     ...extra,
   };
-  const reply = http.post("http://issuer:8000/bank-a/token", JSON.stringify(body), {
+  const reply = http.post("https://issuer:8000/bank-a/token", JSON.stringify(body), {
     headers: { "Content-Type": "application/json" },
   });
   return { Host: "bank-a.lab.test", Authorization: `Bearer ${reply.json("access_token")}` };
@@ -74,7 +76,7 @@ export function setup() {
 const any = (list) => list[Math.floor(Math.random() * list.length)];
 
 export function toBackend(data) {
-  direct.add(http.get("http://bank-a-customer:8000/api/v1/accounts/acc-1001", { headers: any(data.good) }).timings.duration);
+  direct.add(http.get("https://bank-a-customer:8000/api/v1/accounts/acc-1001", { headers: any(data.good) }).timings.duration);
 }
 
 export function toGateway(data) {

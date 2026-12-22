@@ -3,6 +3,7 @@ package risk
 import (
 	"context"
 	"os"
+	"strconv"
 	"testing"
 	"time"
 
@@ -58,5 +59,51 @@ func TestStore(t *testing.T) {
 	}
 	if _, err := s.Current(ctx, me); err == nil {
 		t.Error("junk was read as a score")
+	}
+}
+
+// Without an answer, a caller known to be a risk still is one; nobody else is.
+func TestStoreLost(t *testing.T) {
+	addr := os.Getenv("TEST_REDIS_ADDR")
+	if addr == "" {
+		t.Skip("TEST_REDIS_ADDR is not set")
+	}
+	rdb := labtest.Redis(t, addr, os.Getenv("TEST_REDIS_PASSWORD"))
+	s, ctx, now := NewStore(rdb), context.Background(), time.Now()
+	tenant := uuid.NewString()
+	eve, reset, faded := Entity{tenant, "user", "eve"}, Entity{tenant, "user", "reset"}, Entity{tenant, "user", "faded"}
+	if err := s.Publish(ctx, map[Entity]Score{eve: {Value: 85, At: now, Since: now}, reset: {Value: 85, At: now, Since: now}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range []Entity{eve, reset} {
+		if got, err := s.Current(ctx, e); err != nil || got.Now() != 85 {
+			t.Fatal(got, err)
+		}
+	}
+	if err := s.Publish(ctx, map[Entity]Score{reset: {}}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.Current(ctx, reset); err != nil || got.Now() != 0 {
+		t.Fatal(got, err)
+	}
+	s.remember(faded, Score{Value: 85, At: now.Add(-24 * time.Hour)})
+	_ = rdb.Close()
+	if got, err := s.Current(ctx, eve); err != nil || got.Now() != 85 {
+		t.Errorf("a blocked caller is forgotten: %+v %v", got, err)
+	}
+	for _, e := range []Entity{reset, faded, {tenant, "user", "adam"}, {uuid.NewString(), "user", "eve"}} {
+		if got, err := s.Current(ctx, e); err == nil {
+			t.Errorf("%+v: an answer without a store: %+v", e, got)
+		}
+	}
+}
+
+func TestMemoryIsBounded(t *testing.T) {
+	s := NewStore(nil)
+	for i := range remembered + 50 {
+		s.remember(Entity{"t", "user", strconv.Itoa(i)}, Score{Value: 50, At: time.Now()})
+	}
+	if len(s.last) != remembered {
+		t.Errorf("%d remembered, expected %d", len(s.last), remembered)
 	}
 }

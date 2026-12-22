@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { NavLink } from "react-router";
+import { Link, NavLink } from "react-router";
 import { send } from "../api";
 import { allowed } from "../nav";
 import { useMe } from "../session";
@@ -55,7 +55,7 @@ export function Shell({ children }: { children: ReactNode }) {
       <div className="main">
         <header className="topbar">
           <span className="muted">
-            {me.email} · {me.role.replace("_", " ")}
+            <Link to="/account">{me.email}</Link> · {me.role.replace("_", " ")}
           </span>
           <button onClick={() => setTheme(theme === "dark" ? "light" : "dark")} aria-label={`Use the ${theme === "dark" ? "light" : "dark"} theme`}>
             {theme === "dark" ? "Light" : "Dark"} theme

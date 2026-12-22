@@ -35,3 +35,17 @@ test("an analyst's direct API calls beyond its role are refused", async ({ brows
   const noToken = await direct(analyst, "POST", "/incidents", { title: "no token", severity: "LOW" }, false);
   expect(noToken.status()).toBe(403);
 });
+
+test("ending the other sessions logs the other browser out, and not this one", async ({ browser }) => {
+  const other = await asUser(browser, "bank-b-analyst");
+  const mine = await asUser(browser, "bank-b-analyst");
+  await mine.getByRole("link", { name: /bank-b-analyst/ }).click();
+  await expect(mine.getByRole("heading", { level: 1, name: "Your account" })).toBeVisible();
+  await expect(mine.getByRole("table", { name: "Your sessions" })).toContainText("this one");
+  await mine.getByRole("button", { name: "End all other sessions" }).click();
+  await expect(mine.getByRole("button", { name: "End", exact: true })).toHaveCount(0);
+  await other.goto("/");
+  await expect(other.getByRole("button", { name: "Sign in" })).toBeVisible();
+  await mine.reload();
+  await expect(mine.getByRole("button", { name: "Log out" })).toBeVisible();
+});

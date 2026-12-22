@@ -14,9 +14,14 @@ import httpx
 LIMITS = httpx.Timeout(3)
 
 
+def named(host: str) -> dict:
+    """The connection goes to an address that was checked; the certificate must be for the name."""
+    return {"sni_hostname": host}
+
+
 def _ask(client: httpx.Client, base: str, host: str, path: str) -> tuple[int, list[str]]:
     # Only the head is read: the body is of no interest and could be endless.
-    with client.stream("OPTIONS", base + path, headers={"Host": host}) as reply:
+    with client.stream("OPTIONS", base + path, headers={"Host": host}, extensions=named(host)) as reply:
         listed = re.split(r"[,\s]+", reply.headers.get("allow", "").upper())
         return reply.status_code, sorted({m for m in listed if re.fullmatch("[A-Z]{1,20}", m)})[:20]
 

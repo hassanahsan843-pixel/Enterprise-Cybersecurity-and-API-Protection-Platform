@@ -3,8 +3,8 @@ import { expect, test, type Page } from "@playwright/test";
 import { asUser } from "./lab";
 
 const TENANT = ["/", "/traffic", "/threats", "/events", "/search", "/incidents", "/reports", "/inventory",
-  "/policies", "/scanner", "/ml", "/identity", "/audit", "/settings"];
-const PLATFORM = ["/tenants", "/health", "/models"];
+  "/policies", "/scanner", "/ml", "/identity", "/audit", "/settings", "/account"];
+const PLATFORM = ["/tenants", "/health", "/models", "/account"];
 const WCAG = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
 
 async function problems(page: Page, paths: string[]): Promise<string[]> {
