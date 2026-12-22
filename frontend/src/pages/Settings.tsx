@@ -67,7 +67,7 @@ export function Settings() {
   return (
     <>
       <h1>Settings</h1>
-      <Tabs tabs={[["rules", "Detection rules"], ["suppressions", "Suppressions"], ["you", "Your account"]]} current={tab} onChange={setTab} />
+      <Tabs tabs={[["rules", "Detection rules"], ["suppressions", "Suppressions"]]} current={tab} onChange={setTab} />
       {tab === "rules" && (
         <>
           <Status loading={rules.loading} error={rules.error} />
@@ -75,17 +75,6 @@ export function Settings() {
         </>
       )}
       {tab === "suppressions" && <Suppressions writes={writes} />}
-      {tab === "you" && (
-        <section className="panel">
-          <dl className="fields">
-            <dt>Email</dt><dd>{me.email}</dd>
-            <dt>Role</dt><dd>{me.role}</dd>
-            <dt>Logged in</dt><dd>{when(me.auth_time)}</dd>
-            <dt>Permissions</dt><dd>{me.permissions.join(", ")}</dd>
-          </dl>
-          <p className="muted">Your password and one-time code are managed by the identity provider. The theme is chosen at the top of the page.</p>
-        </section>
-      )}
     </>
   );
 }

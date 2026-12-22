@@ -32,7 +32,8 @@ class Strict(BaseModel):
 class IssuerIn(Strict):
     issuer: Annotated[str, Field(pattern=r"^https?://[^\s]+$", max_length=500)]
     audience: Name
-    jwks_url: Annotated[str, Field(pattern=r"^https?://[^\s]+$", max_length=500)]
+    # HTTPS only: whoever could alter the answer would decide which tokens are genuine.
+    jwks_url: Annotated[str, Field(pattern=r"^https://[^\s]+$", max_length=500)]
 
 
 class TenantIn(Strict):

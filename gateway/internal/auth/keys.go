@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,11 +35,14 @@ type keySet struct {
 	tried   time.Time
 }
 
-func NewKeys() *Keys {
+// NewKeys trusts what secure trusts, and nothing else: whoever could answer in an
+// issuer's place would decide which tokens are genuine.
+func NewKeys(secure *tls.Config) *Keys {
 	return &Keys{
 		sets: map[string]*keySet{},
 		client: &http.Client{
 			Timeout:       keysTimeout,
+			Transport:     &http.Transport{TLSClientConfig: secure, IdleConnTimeout: 90 * time.Second},
 			CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect refused") },
 		},
 	}

@@ -135,11 +135,7 @@ func redisFromEnv() (*redis.Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("redis: %w", err)
 	}
-	return redis.NewClient(&redis.Options{
-		Addr: env("AEGIS_REDIS_ADDR", "redis:6379"), Password: os.Getenv("AEGIS_REDIS_PASSWORD"), TLSConfig: secure,
-		DialTimeout: 100 * time.Millisecond, ReadTimeout: 100 * time.Millisecond, WriteTimeout: 100 * time.Millisecond,
-		PoolSize: 50, MaxRetries: -1, ContextTimeoutEnabled: true,
-	}), nil
+	return labtls.Redis(env("AEGIS_REDIS_ADDR", "redis:6379"), os.Getenv("AEGIS_REDIS_PASSWORD"), secure), nil
 }
 
 func run() error {
@@ -198,11 +194,11 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	verifier := auth.NewVerifier(auth.NewKeys(), []byte(pepper))
 	secure, err := labtls.ClientFromEnv()
 	if err != nil {
 		return err
 	}
+	verifier := auth.NewVerifier(auth.NewKeys(secure), []byte(pepper))
 	// Envoy, the control plane and Prometheus reach the gateway over TLS only.
 	served, err := labtls.ServerFromEnv("GATEWAY")
 	if err != nil {

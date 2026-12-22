@@ -92,8 +92,11 @@ def lint() -> None:
     queries = subprocess.run(["uv", "run", "-q", "--no-project", "observability/dashboards.py", "--queries"],
                              cwd=ROOT, check=True, capture_output=True, text=True).stdout  # fmt: skip
     with tempfile.TemporaryDirectory() as tmp:
-        (Path(tmp) / "queries.json").write_text(queries, encoding="utf-8")
-        run("docker", "run", "--rm", "-v", f"{tmp}:/q:ro", "--entrypoint", "promtool", prometheus,
+        # A folder inside: promtool runs as another user, which the private one keeps out.
+        folder = Path(tmp) / "queries"
+        folder.mkdir()
+        (folder / "queries.json").write_text(queries, encoding="utf-8")
+        run("docker", "run", "--rm", "-v", f"{folder}:/q:ro", "--entrypoint", "promtool", prometheus,
             "check", "rules", "/q/queries.json")  # fmt: skip
     obs = ["docker", "run", "--rm", "-v", f"{ROOT / 'observability'}:/o:ro"]
     run(*obs, "-w", "/o/prometheus", "--entrypoint", "promtool", prometheus, "check", "config", "prometheus.yml",
@@ -149,19 +152,14 @@ def secrets() -> None:
                 target = Path(tmp) / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(ROOT / name, target)
-        run(
-            "docker",
-            "run",
-            "--rm",
-            "-v",
-            f"{tmp}:/tree:ro",
-            GITLEAKS,
-            "dir",
-            "-v",
-            "--redact",
-            "--no-banner",
-            "/tree",
-        )
+        scan = subprocess.run(
+            ["docker", "run", "--rm", "-v", f"{tmp}:/tree:ro", GITLEAKS, "dir", "-v", "--redact", "--no-banner", "/tree"],
+            check=False, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+        )  # fmt: skip
+    print(scan.stdout, flush=True)
+    # It answers "no leaks" even when it could not read some of the files.
+    if scan.returncode or "could not read" in scan.stdout:
+        sys.exit("secrets: a leak, or files that could not be read")
 
 
 def sast() -> None:
@@ -273,6 +271,9 @@ TLS_HOSTS = {
     # The workers' metrics endpoints share one certificate, as do the monitoring services.
     "workers": ["processor", "detector", "featurizer", "indexer", "ml-worker"],
     "monitoring": ["prometheus", "alertmanager", "grafana"],
+    # The lab's issuer and backends. Each backend proves its own name to Envoy and the scanner.
+    "issuer": [], "bank-a-customer": [], "bank-a-admin": [], "bank-b-customer": [], "bank-b-admin": [],
+    "scanner": [],
 }  # fmt: skip
 TLS_NAMES = {"AEGIS_CA_CERT", "AEGIS_CA_KEY"} | {
     f"AEGIS_{h.upper().replace('-', '_')}_{p}" for h in TLS_HOSTS for p in ("CERT", "KEY")
@@ -391,6 +392,68 @@ def up() -> None:
     run("docker", "compose", "run", "--rm", "simulator", "seed")
 
 
+def together(jobs: dict[str, tuple[list[str], dict[str, str]]]) -> None:
+    """Run independent commands at the same time. Each one's output is printed whole, and all must succeed."""
+    started, failed = {}, []
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, (cmd, extra) in jobs.items():
+            print("+", " ".join(cmd), flush=True)
+            with (Path(tmp) / name).open("wb") as log:
+                started[name] = subprocess.Popen(
+                    cmd, cwd=ROOT, env=os.environ | extra, stdout=log, stderr=subprocess.STDOUT
+                )
+        for name, process in started.items():
+            if process.wait():
+                failed.append(name)
+            print(f"--- {name}: exit {process.returncode}")
+            print((Path(tmp) / name).read_text(encoding="utf-8", errors="replace"), flush=True)
+    if failed:
+        sys.exit(f"failed: {', '.join(failed)}")
+
+
+# The control plane's tests run in parts, each with a database of its own. The
+# first one's is made with the server; the Go tests use it afterwards.
+TEST_PARTS = 4
+TEST_DATABASES = """
+for n in $(seq 1 $1); do
+  db=aegis_test_$n
+  echo "SELECT 'CREATE DATABASE $db OWNER aegis_owner' WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = '$db') \\gexec" |
+    psql -q -v ON_ERROR_STOP=1 -U postgres -d postgres
+  psql -q -v ON_ERROR_STOP=1 -U postgres -d $db <<SQL
+REVOKE ALL ON DATABASE $db FROM PUBLIC;
+GRANT CONNECT ON DATABASE $db TO aegis_app, aegis_platform, aegis_ingest;
+REVOKE ALL ON SCHEMA public FROM PUBLIC;
+ALTER SCHEMA public OWNER TO aegis_owner;
+GRANT USAGE ON SCHEMA public TO aegis_app, aegis_platform, aegis_ingest;
+SQL
+done
+"""
+
+
+def fast_tests() -> None:
+    """The tests of the control plane, the scanner and the models, all at once."""
+    run(
+        "docker", "compose", "exec", "-T", "postgres", "sh", "-euc", TEST_DATABASES, "sh", str(TEST_PARTS - 1)
+    )
+    run("docker", "compose", "--profile", "run", "build", "control-plane-tests", "scanner-tests")
+    run("docker", "build", "-q", "-f", "ml/Dockerfile", "--target", "test", "-t", "aegis-ml-tests:local", ".")
+    once = ["docker", "compose", "run", "--rm", "--no-deps"]
+    jobs = {
+        f"control-plane-{n}": (
+            [*once, "-e", f"TEST_PART={n}/{TEST_PARTS}", "control-plane-tests"],
+            {"TEST_DATABASE": f"aegis_test_{n}" if n else "aegis_test"},
+        )
+        for n in range(TEST_PARTS)
+    }
+    jobs["scanner"] = ([*once, "scanner-tests"], {})
+    # The full training run takes most of the time: the rest does not wait for it.
+    models = ["docker", "run", "--rm", "--network", "none", "aegis-ml-tests:local"]
+    models += ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+    jobs["models"] = ([*models, "tests/test_models.py"], {})
+    jobs["models-others"] = ([*models, "--ignore=tests/test_models.py"], {})
+    together(jobs)
+
+
 def code() -> None:
     """Print the lab operators' current one-time code. The password is AEGIS_LAB_PASSWORD in .env."""
     secret = re.search(
@@ -411,11 +474,7 @@ def unit() -> None:
     """Go tests with a real Redis and Postgres, and the control plane tests."""
     env()
     run("docker", "compose", "up", "-d", "--wait", "postgres", "redis", "kafka", "opensearch")
-    # Control plane tests first: they also prepare the test database.
-    run("docker", "compose", "run", "--rm", "--build", "control-plane-tests")
-    run("docker", "compose", "run", "--rm", "--build", "--no-deps", "scanner-tests")
-    run("docker", "build", "-q", "-f", "ml/Dockerfile", "--target", "test", "-t", "aegis-ml-tests:local", ".")
-    run("docker", "run", "--rm", "--network", "none", "aegis-ml-tests:local")
+    fast_tests()  # before the Go tests: they also prepare the test database
     secret = dict(re.findall(r"^(\w+)=(.+)$", (ROOT / ".env").read_text(encoding="utf-8"), re.MULTILINE))
     # Passed to Docker by name, so the values are not printed.
     os.environ["TEST_REDIS_PASSWORD"] = secret["AEGIS_REDIS_PASSWORD"]
@@ -436,7 +495,7 @@ def unit() -> None:
         "-e", "TEST_KAFKA_PROCESSOR", "-e", "TEST_KAFKA_DETECTOR", "-e", "TEST_KAFKA_FEATURES", "-e", "TEST_PLATFORM_URL", "-v", f"{ROOT / 'gateway'}:/src", "-w", "/src",
         "-v", "aegis-gocache:/go", "-e", "GOCACHE=/go/cache", "-e", "GOFLAGS=-tags=no_fs_access", "-e", "TEST_REDIS_ADDR=redis:6379",
         "-e", "TEST_REDIS_PASSWORD", "-e", "TEST_EVENTS_URL", GO,
-        "sh", "-c", "go mod tidy -diff && go vet ./... && go test ./...",
+        "sh", "-c", "go mod tidy -diff && go vet ./... && go test -p 1 ./...",
     )  # fmt: skip
 
 
@@ -687,44 +746,57 @@ KEEP_BACKUPS = 3
 RPO_S, RTO_S = 15 * 60, 60 * 60  # the plan's targets
 
 
-def psql(sql: str) -> str:
+# Each database: its superuser, its name, its volumes and what copies it off the machine.
+DATABASES = {
+    "postgres": ("postgres", "aegis", "postgres", "backups", "backup"),
+    "identity-db": ("keycloak", "keycloak", "identity", "identity-backups", "identity-backup"),
+}
+
+
+def psql(sql: str, db: str = "postgres") -> str:
+    user, name, *_ = DATABASES[db]
     return subprocess.run(
-        ["docker", "compose", "exec", "-T", "-u", "postgres", "postgres", "psql", "-d", "aegis", "-tAc", sql],
+        ["docker", "compose", "exec", "-T", "-u", "postgres", db, "psql", "-U", user, "-d", name, "-tAc", sql],
         cwd=ROOT, check=True, capture_output=True, text=True,
     ).stdout.strip()  # fmt: skip
 
 
-def in_postgres(script: str) -> str:
+def in_postgres(script: str, db: str = "postgres") -> str:
     return subprocess.run(
-        ["docker", "compose", "exec", "-T", "-u", "postgres", "postgres", "sh", "-c", script],
+        ["docker", "compose", "exec", "-T", "-u", "postgres", "-e", f"PGUSER={DATABASES[db][0]}", db, "sh", "-c", script],
         cwd=ROOT, check=True, capture_output=True, text=True,
     ).stdout.strip()  # fmt: skip
 
 
 def backup() -> None:
-    """A base backup, checked against its manifest; older ones and the WAL they alone need are removed."""
-    name = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
-    in_postgres(
-        f"pg_basebackup -D /backup/base/{name} -Fp -X stream -c fast && pg_verifybackup -q /backup/base/{name}"
-    )
-    kept = in_postgres("ls -1 /backup/base").split()
-    for old in kept[:-KEEP_BACKUPS]:
-        in_postgres(f"rm -rf /backup/base/{old}")
-    oldest = kept[-KEEP_BACKUPS:][0]
-    first_wal = in_postgres(
-        f"sed -n 's/^START WAL LOCATION: .* (file \\(.*\\))$/\\1/p' /backup/base/{oldest}/backup_label"
-    )
-    in_postgres(f"pg_archivecleanup /backup/wal {first_wal}")
-    size = in_postgres(f"du -sm /backup/base/{name} | cut -f1")
-    print(
-        f"backup {name}: {size} MB, verified against its manifest; {min(len(kept), KEEP_BACKUPS)} kept",
-        flush=True,
-    )
+    """A base backup of both databases, checked against its manifest; older ones and the WAL they alone
+    need are removed."""
+    for db in DATABASES:
+        name = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
+        in_postgres(
+            f"pg_basebackup -D /backup/base/{name} -Fp -X stream -c fast"
+            f" && pg_verifybackup -q /backup/base/{name}", db
+        )  # fmt: skip
+        kept = in_postgres("ls -1 /backup/base", db).split()
+        for old in kept[:-KEEP_BACKUPS]:
+            in_postgres(f"rm -rf /backup/base/{old}", db)
+        oldest = kept[-KEEP_BACKUPS:][0]
+        first_wal = in_postgres(
+            f"sed -n 's/^START WAL LOCATION: .* (file \\(.*\\))$/\\1/p' /backup/base/{oldest}/backup_label",
+            db,
+        )
+        in_postgres(f"pg_archivecleanup /backup/wal {first_wal}", db)
+        size = in_postgres(f"du -sm /backup/base/{name} | cut -f1", db)
+        print(
+            f"backup of {db} {name}: {size} MB, verified against its manifest; "
+            f"{min(len(kept), KEEP_BACKUPS)} kept",
+            flush=True,
+        )
 
 
-def shipped() -> float:
-    """When backup-ship last finished copying the backup volume off the machine."""
-    out = subprocess.run(["docker", "compose", "exec", "-T", "backup-ship", "cat", "/tmp/shipped"],
+def shipped(db: str = "postgres") -> float:
+    """When a database's backup volume was last copied off the machine, completely."""
+    out = subprocess.run(["docker", "compose", "exec", "-T", f"{DATABASES[db][4]}-ship", "cat", "/tmp/shipped"],
                          check=False, cwd=ROOT, capture_output=True, text=True).stdout  # fmt: skip
     return float(out.strip() or 0)
 
@@ -734,24 +806,39 @@ def offsite_checks() -> None:
     secret = dict(re.findall(r"^(\w+)=(.+)$", (ROOT / ".env").read_text(encoding="utf-8"), re.MULTILINE))
     plain = subprocess.run(
         ["docker", "compose", "exec", "-T", "offsite", "sh", "-c",
-         "grep -rl 'START WAL LOCATION' /data/postgres | wc -l"],
+         "grep -rl 'START WAL LOCATION' /data/postgres /data/identity | wc -l"],
         cwd=ROOT, check=True, capture_output=True, text=True,
     ).stdout.strip()  # fmt: skip
     if plain != "0":
         sys.exit(f"restore drill: {plain} files in the off-site store are readable without the key")
+
     # Deleting what is not there: an append-only store refuses (403) before it looks (404).
-    with tempfile.TemporaryDirectory() as tmp:
-        ca = Path(tmp) / "ca.pem"
-        ca.write_bytes(base64.b64decode(secret["AEGIS_CA_CERT"]))
-        status = subprocess.run(
-            ["docker", "run", "--rm", "-i", "--network", "aegis_offsite", "-v", f"{ca}:/ca.pem:ro",
-             "--entrypoint", "curl", "aegis-opensearch:local", "-s", "-o", "/dev/null", "-w", "%{http_code}",
-             "-K", "-", "--cacert", "/ca.pem", "-X", "DELETE", "https://offsite:8000/postgres/snapshots/" + "0" * 64],
-            input=f'user = "postgres:{secret["AEGIS_OFFSITE_PASSWORD"]}"\n',
-            cwd=ROOT, check=True, capture_output=True, text=True,
-        ).stdout  # fmt: skip
-    if status != "403":
-        sys.exit(f"restore drill: the off-site store answered {status} to a deletion, not 403")
+    def store(method: str, path: str, user: str, password: str) -> str:
+        with tempfile.TemporaryDirectory() as tmp:
+            ca = Path(tmp) / "ca.pem"
+            ca.write_bytes(base64.b64decode(secret["AEGIS_CA_CERT"]))
+            return subprocess.run(
+                ["docker", "run", "--rm", "-i", "--network", "aegis_offsite", "-v", f"{ca}:/ca.pem:ro",
+                 "--entrypoint", "curl", "aegis-opensearch:local", "-s", "-o", "/dev/null", "-w", "%{http_code}",
+                 "-K", "-", "--cacert", "/ca.pem", "-X", method, f"https://offsite:8000/{path}"],
+                input=f'user = "{user}:{password}"\n',
+                cwd=ROOT, check=True, capture_output=True, text=True,
+            ).stdout  # fmt: skip
+
+    logins = {
+        "postgres": secret["AEGIS_OFFSITE_PASSWORD"],
+        "identity": secret["AEGIS_OFFSITE_IDENTITY_PASSWORD"],
+    }
+    for user, other in (("postgres", "identity"), ("identity", "postgres")):
+        status = store("DELETE", f"{user}/snapshots/" + "0" * 64, user, logins[user])
+        if status != "403":
+            sys.exit(f"restore drill: the off-site store answered {status} to a deletion by {user}, not 403")
+        if (own := store("GET", f"{user}/config", user, logins[user])) != "200":
+            sys.exit(f"restore drill: the off-site store answered {own} to {user} reading its own copies")
+        if (theirs := store("GET", f"{other}/config", user, logins[user])) not in ("401", "403"):
+            sys.exit(
+                f"restore drill: the off-site store answered {theirs} to {user} reading {other}'s copies"
+            )
     wrong = subprocess.run(
         ["docker", "compose", "exec", "-T", "-e", "RESTIC_PASSWORD=not-the-key", "backup-ship", "sh", "-c",
          "RESTIC_CACERT=/tmp/ca.pem RESTIC_CACHE_DIR=/tmp/cache restic snapshots"],
@@ -759,12 +846,43 @@ def offsite_checks() -> None:
     )  # fmt: skip
     if wrong.returncode == 0:
         sys.exit("restore drill: the off-site copies opened with a wrong key")
-    print("PASS  off-site store: ciphertext only, deletions refused, a wrong key opens nothing", flush=True)
+    print("PASS  off-site store: ciphertext only, deletions refused, a wrong key opens nothing,"
+          " neither login reads the other's copies", flush=True)  # fmt: skip
+
+
+# Every account with its password and code, as one hash. Nothing in the drill changes them.
+PEOPLE = """
+SELECT md5(string_agg(u.id || u.username || c.id || c.type || c.secret_data, '' ORDER BY u.id, c.id))
+FROM user_entity u JOIN credential c ON c.user_id = u.id
+"""
+
+
+def bring_back(db: str, copier: str) -> None:
+    """Restore one database from the off-site copy alone, checked and decrypted, and wait until it serves."""
+
+    def inside(script: str, capture: bool = False) -> str:
+        return subprocess.run(
+            ["docker", "compose", "run", "--rm", "--no-deps", "-T", "--entrypoint", "sh", db, "-c", script],
+            cwd=ROOT, check=True, stdout=subprocess.PIPE if capture else None, text=True,
+        ).stdout or ""  # fmt: skip
+
+    inside("chown postgres:postgres /backup")
+    run("docker", "compose", "run", "--rm", "--no-deps", f"{copier}-restore")
+    latest = inside("ls /backup/base", capture=True).split()[-1]
+    data = "/var/lib/postgresql/18/docker"
+    inside(
+        f"pg_verifybackup -q -n /backup/base/{latest}"
+        f" && mkdir -p {data} && cp -a /backup/base/{latest}/. {data}/ && touch {data}/recovery.signal"
+        f" && chown -R postgres:postgres /var/lib/postgresql && chmod 700 {data}"
+    )
+    run("docker", "compose", "up", "-d", "--no-deps", "--wait", db)
+    while psql("SELECT pg_is_in_recovery()", db) != "f":
+        time.sleep(1)
 
 
 def restore_drill() -> None:
-    """Lose the database and its local backups under traffic, restore from the encrypted off-site copy
-    alone, and check that what came back is whole."""
+    """Lose both databases and their local backups under traffic, restore them from the encrypted off-site
+    copies alone, and check that what came back is whole."""
     run_id = token_hex(4)
 
     def simulate(*args: str) -> None:
@@ -781,21 +899,25 @@ def restore_drill() -> None:
     backup()
     heads.append(mark("after"))
     backed_up = time.time()
-    while shipped() < backed_up:  # the new base backup off the machine
+    while min(shipped(db) for db in DATABASES) < backed_up:  # the new base backups off the machine
         if time.time() - backed_up > 180:
-            sys.exit("restore drill: the base backup did not reach the off-site store within 3 minutes")
+            sys.exit("restore drill: a base backup did not reach the off-site store within 3 minutes")
         time.sleep(5)
     offsite_checks()
+    people = psql(PEOPLE, "identity-db")
     # A heartbeat committed twice a second until the disk is lost: the newest one
     # restored says how much was lost. Events are no measure: Kafka keeps them.
-    psql("CREATE TABLE IF NOT EXISTS restore_drill_ticks (at timestamptz NOT NULL)")
-    ticker = subprocess.Popen(
-        ["docker", "compose", "exec", "-T", "-u", "postgres", "postgres", "psql", "-q", "-d", "aegis"],
-        cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True,
-    )  # fmt: skip
-    assert ticker.stdin
-    ticker.stdin.write("INSERT INTO restore_drill_ticks VALUES (clock_timestamp()) \\watch 0.5\n")
-    ticker.stdin.flush()
+    tickers = []
+    for db, (user, name, *_) in DATABASES.items():
+        psql("CREATE TABLE IF NOT EXISTS restore_drill_ticks (at timestamptz NOT NULL)", db)
+        ticker = subprocess.Popen(
+            ["docker", "compose", "exec", "-T", "-u", "postgres", db, "psql", "-q", "-U", user, "-d", name],
+            cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True,
+        )  # fmt: skip
+        assert ticker.stdin
+        ticker.stdin.write("INSERT INTO restore_drill_ticks VALUES (clock_timestamp()) \\watch 0.5\n")
+        ticker.stdin.flush()
+        tickers.append(ticker)
     ticks_from = time.time()
     traffic = ["docker", "compose", "run", "--rm", "--no-deps", "-e", "RATE=50", "-e", "DURATION=300s"]
     traffic += ["-e", "ONLY=gateway", "load", "/scripts/gateway.js"]
@@ -806,53 +928,50 @@ def restore_drill() -> None:
         # segment written after they began, then for a copy that started after it (the second
         # one to finish). A fixed wait sometimes ended before any heartbeat had left.
         deadline = time.monotonic() + 240
-        while int(in_postgres("stat -c %Y $(ls -t /backup/wal/* | head -1)")) <= ticks_from:
+        for db in DATABASES:
+            while int(in_postgres("stat -c %Y $(ls -t /backup/wal/* | head -1)", db)) <= ticks_from:
+                if time.monotonic() > deadline:
+                    sys.exit(f"restore drill: no WAL of {db} archived since the heartbeats began")
+                time.sleep(2)
+        seen, copies = {db: shipped(db) for db in DATABASES}, dict.fromkeys(DATABASES, 0)
+        while min(copies.values()) < 2:
             if time.monotonic() > deadline:
-                sys.exit("restore drill: no WAL archived since the heartbeats began")
+                sys.exit("restore drill: an off-site copy did not run twice in time")
             time.sleep(2)
-        seen, copies = shipped(), 0
-        while copies < 2:
-            if time.monotonic() > deadline:
-                sys.exit("restore drill: the off-site copy did not run twice in time")
-            time.sleep(2)
-            if (now := shipped()) != seen:
-                seen, copies = now, copies + 1
-        archived = in_postgres("ls /backup/wal | grep -vc history")
-        print(f"{archived} WAL segments archived; losing the database and its local backups now", flush=True)
+            for db in DATABASES:
+                if (now := shipped(db)) != seen[db]:
+                    seen[db], copies[db] = now, copies[db] + 1
+        print("losing both databases and their local backups now", flush=True)
         lost_at = time.time()
         # A crash, not a shutdown: a clean stop would archive the last WAL first.
-        run("docker", "compose", "kill", "postgres", "backup-ship")
-        run("docker", "compose", "rm", "--force", "postgres", "backup-ship")
-        run("docker", "volume", "rm", "aegis_postgres", "aegis_backups")
-        # Everything comes back from the off-site copy, checked and decrypted.
-        run("docker", "compose", "run", "--rm", "--no-deps", "--entrypoint", "sh", "postgres", "-c",
-            "chown postgres:postgres /backup")  # fmt: skip
-        run("docker", "compose", "run", "--rm", "--no-deps", "backup-restore")
-        latest = subprocess.run(
-            ["docker", "compose", "run", "--rm", "--no-deps", "--entrypoint", "ls", "postgres", "/backup/base"],
-            cwd=ROOT, check=True, capture_output=True, text=True,
-        ).stdout.split()[-1]  # fmt: skip
-        data = "/var/lib/postgresql/18/docker"
-        run("docker", "compose", "run", "--rm", "--no-deps", "--entrypoint", "sh", "postgres", "-c",
-            f"pg_verifybackup -q -n /backup/base/{latest}"
-            f" && mkdir -p {data} && cp -a /backup/base/{latest}/. {data}/ && touch {data}/recovery.signal"
-            f" && chown -R postgres:postgres /var/lib/postgresql && chmod 700 {data}")  # fmt: skip
-        run("docker", "compose", "up", "-d", "--no-deps", "--wait", "postgres")
-        while psql("SELECT pg_is_in_recovery()") != "f":
-            time.sleep(1)
-        # Only what stopped with the database; nothing else is recreated.
+        gone = [*DATABASES, *(f"{d[4]}-ship" for d in DATABASES.values())]
+        run("docker", "compose", "kill", *gone)
+        run("docker", "compose", "rm", "--force", *gone)
+        run("docker", "volume", "rm", *(f"aegis_{v}" for d in DATABASES.values() for v in d[2:4]))
+        for db, (*_, copier) in DATABASES.items():
+            bring_back(db, copier)
+        # Only what stopped with the databases; nothing else is recreated.
         run("docker", "compose", "up", "-d", "--wait", "--no-recreate")
         recovered_at = time.time()
-        newest = float(psql("SELECT extract(epoch FROM max(at)) FROM restore_drill_ticks"))
-        psql("DROP TABLE restore_drill_ticks")
-        ticker.kill()
+        lost = {}
+        for db in DATABASES:
+            lost[db] = lost_at - float(
+                psql("SELECT extract(epoch FROM max(at)) FROM restore_drill_ticks", db)
+            )
+            psql("DROP TABLE restore_drill_ticks", db)
+        for ticker in tickers:
+            ticker.kill()
         load.terminate()
-    lost_s, took_s = lost_at - newest, recovered_at - lost_at
-    print(f"data lost: the last {lost_s:.1f} s of writes (target {RPO_S // 60} min)", flush=True)
+    lost_s, took_s = max(lost.values()), recovered_at - lost_at
+    for db, seconds in lost.items():
+        print(f"data lost in {db}: the last {seconds:.1f} s of writes (target {RPO_S // 60} min)", flush=True)
     print(
-        f"recovery: {took_s:.0f} s from losing the disk to serving again (target {RTO_S // 60} min)",
+        f"recovery: {took_s:.0f} s from losing the disks to serving again (target {RTO_S // 60} min)",
         flush=True,
     )
+    if not people or psql(PEOPLE, "identity-db") != people:
+        sys.exit("restore drill: Keycloak's accounts or their credentials are not what they were")
+    print("PASS  Keycloak's accounts and credentials came back unchanged", flush=True)
     simulate("restore", "check", run_id, *heads)
     simulate("degraded", "recovered")
     if lost_s > RPO_S or took_s > RTO_S:

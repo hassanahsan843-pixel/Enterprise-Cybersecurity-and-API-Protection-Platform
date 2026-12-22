@@ -9,7 +9,7 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 import pytest
 from scanner.session import Session, Stop
-from scanner.zap import Forwarder, Zap, documented, prepared
+from scanner.zap import Forwarder, Zap, connect, documented, prepared
 from tests.test_scans import DOCUMENT, Bank, job
 
 ALERT = {
@@ -176,9 +176,22 @@ class FakeZap:
         return httpx.Response(200, json=answers.get(what, {"Result": "OK"}))
 
 
+def reaching(answer):
+    """A connection for each scan, as in the real one."""
+    return lambda: httpx.Client(transport=httpx.MockTransport(answer), base_url="http://zap")
+
+
+def test_no_connection_without_its_authority(tmp_path):
+    """Before ZAP wrote its certificate, or with something else in its place."""
+    (tmp_path / "bad.pem").write_text("nothing", encoding="utf-8")
+    for name in ("missing.pem", "bad.pem"):
+        with pytest.raises(Stop, match="ZAP_UNAVAILABLE"):
+            connect("https://zap:8090", "key", str(tmp_path / name))
+
+
 def test_scan(forwarder):
     fake, bank = FakeZap(forwarder, 5), Bank()
-    client = httpx.Client(transport=httpx.MockTransport(fake), base_url="http://zap")
+    client = reaching(fake)
     found, spent = Zap(client, forwarder, 0).run(job(), session(bank))
     assert len(found) == 1 and not spent and len(bank.requests) == 5
     assert "sig" not in str(fake.calls), "ZAP must not see the login"
@@ -187,7 +200,7 @@ def test_scan(forwarder):
 
 
 def test_scan_that_ends_early(forwarder):
-    client = httpx.Client(transport=httpx.MockTransport(FakeZap(forwarder, 10)), base_url="http://zap")
+    client = reaching(FakeZap(forwarder, 10))
     found, spent = Zap(client, forwarder, 0).run(job(), session(Bank(), budget=8))
     assert found and spent
     with pytest.raises(Stop, match="CANCELLED"):
@@ -199,6 +212,6 @@ def test_zap_is_away(forwarder):
     def down(_):
         raise httpx.ConnectError("down")
 
-    client = httpx.Client(transport=httpx.MockTransport(down), base_url="http://zap")
+    client = reaching(down)
     with pytest.raises(Stop, match="ZAP_UNAVAILABLE"):
         Zap(client, forwarder, 0).run(job(), session(Bank()))

@@ -10,7 +10,7 @@ from lab.attack_simulator.login import SECURE, operator
 
 GATEWAY = "https://envoy:8080"
 CONTROL = "https://control-plane:8000/api/v1"
-ISSUER = "http://issuer:8000"
+ISSUER = "https://issuer:8000"
 HERE = Path(__file__).parent
 SPECS = HERE.parent / "specs"
 
@@ -37,9 +37,9 @@ def tenants() -> dict[str, str]:
     return {t["slug"]: t["id"] for t in operator("platform-admin").get("/tenants").raise_for_status().json()}
 
 
-def seen(upstream: str) -> int:
-    """How many requests a backend has received."""
-    return http.get(f"http://{upstream}:8000/_lab/seen").raise_for_status().json()["seen"]
+def seen(upstream: str, scheme: str = "https") -> int:
+    """How many requests a backend has received. The lab's internet speaks plain HTTP."""
+    return http.get(f"{scheme}://{upstream}:8000/_lab/seen").raise_for_status().json()["seen"]
 
 
 def wait_until(check, seconds: float = 20, what: str = "condition"):

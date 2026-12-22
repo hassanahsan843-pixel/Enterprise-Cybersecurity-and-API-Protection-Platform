@@ -38,6 +38,23 @@ ALLOW = {
 }
 
 
+def pytest_collection_modifyitems(config, items):
+    """TEST_PART=1/4 runs a quarter of the suite; dev.py runs all parts, each with its own database.
+
+    Files stay whole, because their tests may share state. The table of routes and
+    roles is spread over the parts: its cases are independent, and most of the time.
+    """
+    part, parts = (int(n) for n in os.environ.get("TEST_PART", "0/1").split("/"))
+    files = sorted({i.path.name for i in items})
+    keep, skip = [], []
+    for n, item in enumerate(items):
+        at = n if item.path.name == "test_authorization.py" else files.index(item.path.name)
+        (keep if at % parts == part else skip).append(item)
+    if skip:
+        config.hook.pytest_deselected(items=skip)
+        items[:] = keep
+
+
 @pytest.fixture(scope="session", autouse=True)
 def schema():
     subprocess.run(["alembic", "-c", "/database/alembic.ini", "upgrade", "head"], check=True, timeout=60)

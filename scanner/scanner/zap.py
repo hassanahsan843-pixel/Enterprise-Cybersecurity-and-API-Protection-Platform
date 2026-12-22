@@ -8,8 +8,10 @@ the forwarder below, which applies the limits of the scan and adds the login.
 import copy
 import json
 import re
+import ssl
 import threading
 import time
+from collections.abc import Callable
 from contextlib import suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from secrets import token_hex
@@ -63,7 +65,7 @@ def prepared(job: dict, server: str) -> dict:
 class Forwarder:
     """Between ZAP and the backend. Listens only on ZAP's network."""
 
-    def __init__(self, address: str, port: int):
+    def __init__(self, address: str, port: int, secure: ssl.SSLContext | None = None):
         self.lock = threading.Lock()  # one request at a time keeps the pace
         self.session: Session | None = None
         self.headers: dict = {}
@@ -103,7 +105,11 @@ class Forwarder:
 
         self.server = ThreadingHTTPServer((address, port), Handler)
         self.server.daemon_threads = True
-        self.url = f"http://{address}:{self.server.server_port}"
+        if secure:  # the handshake happens in the request's own thread, within its timeout
+            self.server.socket = secure.wrap_socket(
+                self.server.socket, server_side=True, do_handshake_on_connect=False
+            )
+        self.url = f"{'https' if secure else 'http'}://{address}:{self.server.server_port}"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
     def forward(self, request) -> tuple[int, dict, bytes]:
@@ -134,9 +140,28 @@ class Forwarder:
         return status or 502, dict(headers), data
 
 
+def connect(url: str, key: str, root: str) -> httpx.Client:
+    """Over TLS, trusting only the authority that this ZAP made for itself when it started.
+
+    It writes the public half to a volume that only it can write to. Read for every
+    scan, because a new ZAP has a new one.
+    """
+    try:
+        secure = ssl.create_default_context(cafile=root)
+    except (OSError, ssl.SSLError):
+        raise Stop("ZAP_UNAVAILABLE") from None  # not started, or not ready
+    # ZAP's certificates lack an extension that strict checking wants. Chain and name are checked.
+    secure.verify_flags &= ~ssl.VERIFY_X509_STRICT
+    headers = {"X-ZAP-API-Key": key}
+    return httpx.Client(
+        base_url=url, headers=headers, timeout=60, verify=secure, trust_env=False, follow_redirects=False
+    )
+
+
 class Zap:
-    def __init__(self, client: httpx.Client, forwarder: Forwarder, pause: float = 2):
-        self.client, self.forwarder, self.pause = client, forwarder, pause
+    def __init__(self, connect: Callable[[], httpx.Client], forwarder: Forwarder, pause: float = 2):
+        self.connect, self.forwarder, self.pause = connect, forwarder, pause
+        self.client: httpx.Client | None = None
 
     def ask(self, what: str, **values) -> dict:
         try:
@@ -151,6 +176,10 @@ class Zap:
 
     def run(self, job: dict, session: Session) -> tuple[list[dict], bool]:
         """Findings of one scan, and whether its budget ended it early."""
+        with self.connect() as self.client:
+            return self._run(job, session)
+
+    def _run(self, job: dict, session: Session) -> tuple[list[dict], bool]:
         f, spent = self.forwarder, False
         self.ask("core/action/newSession", overwrite="true")  # nothing is kept from another tenant
         key = f"{token_hex(16)}.json"

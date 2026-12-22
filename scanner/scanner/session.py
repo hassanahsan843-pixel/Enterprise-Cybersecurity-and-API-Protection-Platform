@@ -11,6 +11,8 @@ from secrets import token_hex
 
 import httpx
 
+from scanner.discovery import named
+
 PROOF = "/.well-known/aegis-scan.txt"
 MAX_REPLY = 256 * 1024
 SAFE = ("GET", "HEAD", "OPTIONS")
@@ -58,6 +60,7 @@ class Session:
     pause: float = 0.05  # at most 20 requests a second
     seconds: float = 900
     sent: int = 0
+    server: str = ""  # the name its certificate must show; the host if empty
     started: float = field(default_factory=time.monotonic)
     _told: float = float("-inf")
 
@@ -86,7 +89,9 @@ class Session:
             raw = path.encode("latin-1")
             url = httpx.URL(self.base).copy_with(raw_path=raw)
             headers = headers | {"Host": self.host}
-            exact = {"target": raw}  # otherwise the library tidies up unusual paths
+            exact = {"target": raw} | named(
+                self.server or self.host
+            )  # otherwise the library tidies up unusual paths
             with self.client.stream(method, url, headers=headers, content=content, extensions=exact) as r:
                 data = b""
                 for part in r.iter_bytes(16384):
@@ -109,7 +114,7 @@ class Session:
 def prove(client: httpx.Client, base: str, host: str, token: str) -> None:
     """The backend must show the token that its owner got from us."""
     try:
-        with client.stream("GET", base + PROOF, headers={"Host": host}) as r:
+        with client.stream("GET", base + PROOF, headers={"Host": host}, extensions=named(host)) as r:
             shown = next(r.iter_bytes(256), b"") if r.status_code == 200 else b""
     except httpx.HTTPError:
         raise Stop("UNREACHABLE") from None

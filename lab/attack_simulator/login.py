@@ -7,7 +7,9 @@ import os
 import re
 import ssl
 import time
+from contextlib import contextmanager
 from functools import cache
+from secrets import token_hex
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import httpx
@@ -99,12 +101,37 @@ def operator(user: str) -> httpx.Client:
     return httpx.Client(base_url=CONTROL, timeout=10, cookies=session, headers=headers, verify=SECURE)
 
 
-def end_everywhere(user: str) -> None:
-    """Log a user out at the provider, as its administrator."""
+@contextmanager
+def administration():
+    """Keycloak's administration of the operators' realm, as its administrator."""
     form = {"client_id": "admin-cli", "grant_type": "password", "username": "admin"}
     form["password"] = os.environ["KEYCLOAK_ADMIN_PASSWORD"]
     with httpx.Client(base_url=PROVIDER, timeout=15, verify=SECURE) as c:
         token = c.post("/realms/master/protocol/openid-connect/token", data=form).raise_for_status().json()
         c.headers["Authorization"] = f"Bearer {token['access_token']}"
-        users = c.get("/admin/realms/aegis/users", params={"username": user, "exact": True}).json()
-        c.post(f"/admin/realms/aegis/users/{users[0]['id']}/logout").raise_for_status()
+        c.base_url = f"{PROVIDER}/admin/realms/aegis"
+        yield c
+
+
+def end_everywhere(user: str) -> None:
+    """Log a user out at the provider, as its administrator."""
+    with administration() as c:
+        users = c.get("/users", params={"username": user, "exact": True}).json()
+        c.post(f"/users/{users[0]['id']}/logout").raise_for_status()
+
+
+def password_verdicts(passwords: dict[str, str]) -> dict[str, tuple[int, str]]:
+    """What the provider says when a new account is given each of these passwords."""
+    user = f"probe-{token_hex(8)}"
+    with administration() as c:
+        c.post("/users", json={"username": user, "enabled": False}).raise_for_status()
+        found = c.get("/users", params={"username": user, "exact": True}).json()[0]["id"]
+        try:
+            out = {}
+            for name, password in ({"username": user} | passwords).items():
+                body = {"type": "password", "value": password, "temporary": False}
+                reply = c.put(f"/users/{found}/reset-password", json=body)
+                out[name] = reply.status_code, reply.json()["error"] if reply.content else ""
+            return out
+        finally:
+            c.delete(f"/users/{found}").raise_for_status()

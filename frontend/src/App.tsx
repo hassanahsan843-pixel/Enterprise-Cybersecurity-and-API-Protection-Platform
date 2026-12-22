@@ -3,6 +3,7 @@ import { login } from "./api";
 import { Shell } from "./components/Shell";
 import { allowed } from "./nav";
 import { Analytics, Models } from "./pages/Analytics";
+import { Account } from "./pages/Account";
 import { Audit } from "./pages/Audit";
 import { Events } from "./pages/Events";
 import { Identity } from "./pages/Identity";
@@ -60,6 +61,7 @@ function Pages() {
           const View = VIEWS[p.path]!;
           return <Route key={p.path} path={p.path} element={<View />} />;
         })}
+        <Route path="/account" element={<Account />} />
         {/* Platform administrators have no overview of tenant traffic: start on their first page. */}
         {!pages.some((p) => p.path === "/") && pages[0] && <Route path="/" element={<Navigate to={pages[0].path} replace />} />}
         {pages.some((p) => p.path === "/incidents") && <Route path="/incidents/:id" element={<IncidentView />} />}

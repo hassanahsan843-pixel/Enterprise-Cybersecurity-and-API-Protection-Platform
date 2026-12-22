@@ -56,17 +56,35 @@ isolated, but anyone on one of them could read passwords, tokens and events.
 - Every lab client changed address scheme: the simulator, the scanner, the load
   suite, the browser tests and `dev.py`. Raw-socket attack probes now send their
   bytes inside TLS, which is what an attacker on the internet would have to do.
-- What remains in plaintext:
-  - **Envoy to the tenants' backends.** In the lab these are fictional banks
-    serving HTTP; a backend's address and TLS settings are the tenant's. The
-    signed gateway assertion still protects them.
-  - **Keycloak's management port** (health only, no data), because the image has
-    no TLS client for its own health check.
-  - **The scanner to ZAP's API**, on a network with only those two members, with
-    ZAP started only for scans.
-  - **The lab's simulated internet.**
+- What remained in plaintext was closed later, see below.
 - The lab authority is private: browsers outside the tests do not trust it. A
   deployment replaces the three edge certificates (Envoy, console, Keycloak) with
   publicly trusted ones (ASVS 12.2.2).
 - Certificates are not rotated automatically. To renew one, delete its two lines
   from `.env`, run `dev.py env`, and restart the services that use it.
+
+## Later: backends, issuers, ZAP
+
+The first version left some connections in plaintext, and missed one:
+
+- **Tenants' issuers.** The gateway fetched the keys that decide which tokens are genuine
+  over plain HTTP in the lab, and the API accepted `http://` addresses for them. Neither
+  this record nor the ASVS mapping mentioned it. Now the API refuses such an address and
+  the gateway accepts keys only from a server with a trusted certificate.
+- **Envoy to the tenants' backends** uses TLS and checks that the certificate names the
+  registered host. There is no option for plain HTTP, because requests carry customers'
+  tokens. The scanner connects to an address it has checked, and still demands the
+  certificate of the name.
+- **ZAP** makes itself a new authority at every start. It writes the public half to a small
+  volume in memory, the scanner trusts that one for ZAP and nothing else, and ZAP reaches
+  the scanner over TLS in return. ZAP does not check that certificate: it is built to
+  accept any, on a network with only the two of them.
+- **Keycloak's health port** listens inside its container only.
+
+Backends and issuers here have certificates from the lab authority. A deployment gives
+Envoy (`/tls/ca.pem`), the gateway and the scanner the authorities its tenants use; one
+bundle for both the platform and the tenants would let a tenant's authority stand in for
+a platform service, so those should become two settings first.
+
+Plain HTTP on purpose: the lab's simulated internet, and the request a scanned backend
+makes to the scanner's callback address, which carries a random word.

@@ -46,13 +46,15 @@ class Runner:
         session = Session(self.backends, "", job["host"], budget, writes, report, self.pause)
         findings, coverage, state, reason = [], [], "done", None
         try:
-            direct = f"http://{self.targets.address(job['host'])}:{job['port']}"
+            direct = f"https://{self.targets.address(job['host'])}:{job['port']}"
             # Always asked directly: the gateway must not be able to vouch for it.
             prove(self.backends, direct, job["host"], job["token"])
             session.tell(proven=True)
             through = job["route"] == "gateway"
             session.base = self.gateway if through else direct
             session.host = job["virtual_host"] if through else job["host"]
+            # The gateway's certificate names the gateway, whatever host is asked for.
+            session.server = httpx.URL(self.gateway).host if through else job["host"]
             if job["tool"] == "zap":
                 if not self.zap:
                     raise Stop("ZAP_UNAVAILABLE")

@@ -17,6 +17,10 @@ jobs:
     name: ${{ matrix.step }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40 # e2e: attacks, load, then a real browser
+    env:
+      # A shared runner is several times slower than the machine the limit is for
+      # (docs/testing.md). What the load test says about correctness stays strict.
+      LOAD_P95_MS: 500
     strategy:
       fail-fast: false
       matrix:

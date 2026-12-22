@@ -32,33 +32,24 @@ the four, and that every linked file exists.
 | V3 Web Frontend Security | 16 | 2 | 0 | 1 |
 | V4 API and Web Service | 2 | 2 | 0 | 6 |
 | V5 File Handling | 3 | 3 | 0 | 3 |
-| V6 Authentication | 20 | 4 | 5 | 6 |
-| V7 Session Management | 11 | 4 | 3 | 0 |
+| V6 Authentication | 25 | 4 | 0 | 6 |
+| V7 Session Management | 16 | 2 | 0 | 0 |
 | V8 Authorization | 5 | 2 | 0 | 0 |
 | V9 Self-contained Tokens | 6 | 1 | 0 | 0 |
 | V10 OAuth and OIDC | 20 | 3 | 0 | 6 |
 | V11 Cryptography | 11 | 3 | 0 | 0 |
-| V12 Secure Communication | 4 | 3 | 1 | 1 |
+| V12 Secure Communication | 5 | 2 | 1 | 1 |
 | V13 Configuration | 9 | 3 | 1 | 0 |
 | V14 Data Protection | 5 | 4 | 0 | 0 |
-| V15 Secure Coding and Architecture | 6 | 6 | 1 | 0 |
+| V15 Secure Coding and Architecture | 7 | 6 | 0 | 0 |
 | V16 Security Logging and Error Handling | 12 | 4 | 0 | 0 |
 | V17 WebRTC | 0 | 0 | 0 | 7 |
-| **All** | **150** | **50** | **11** | **42** |
+| **All** | **162** | **47** | **2** | **42** |
 
 The gaps that matter most, in order:
 
 1. **No secrets manager** (13.3.1): secrets live in `.env` and Kubernetes Secrets.
-2. **TLS that remains to do** (12.2.2, 12.3.1, 12.3.3): publicly trusted
-   certificates at the edge, which need a public name; TLS from Envoy to the
-   tenants' backends; Keycloak's management port and ZAP's API. Everything else
-   uses TLS since [ADR 0023](../adr/0023-tls-everywhere.md).
-3. **Password checks** against common, breached and context-specific passwords
-   (6.1.2, 6.2.4, 6.2.11, 6.2.12) are not configured in Keycloak.
-4. **Session controls for operators**: no list of one's own sessions, no
-   "log out everywhere" after a factor change (7.4.3, 7.5.2), concurrent sessions
-   not defined (7.1.2).
-5. **Lost second factor**: no documented identity-proofing process (6.4.4).
+2. **Publicly trusted certificates** at the edge (12.2.2), which need a public name.
 
 ## Cryptographic inventory (11.1.2)
 
@@ -73,7 +64,7 @@ The gaps that matter most, in order:
 | Operator second factor | TOTP, HMAC-SHA1, 6 digits, 30 s | Keycloak | Re-enrolment |
 | Search and off-site store logins | bcrypt | Hashes written at container start from `.env` | Change `.env`, recreate the volume (search) or restart (off-site) |
 | TLS on every connection ([ADR 0023](../adr/0023-tls-everywhere.md)) | ECDSA P-256 certificates from one lab authority; TLS 1.2 and 1.3 (the off-site store 1.3 only) | `AEGIS_CA_*` and `AEGIS_<SERVER>_CERT`/`_KEY` in `.env` and Kubernetes Secrets | Leaf certificates last 825 days; delete a pair from `.env`, run `dev.py env`, restart its users |
-| Off-site backups | restic: AES-256-CTR with Poly1305-AES, key derived with scrypt | `AEGIS_BACKUP_PASSWORD`; must also be kept off the machine | New repository |
+| Off-site backups | restic: AES-256-CTR with Poly1305-AES, key derived with scrypt | `AEGIS_BACKUP_PASSWORD`, and `AEGIS_IDENTITY_BACKUP_PASSWORD` for Keycloak's database; must also be kept off the machine | New repository |
 | Container images | cosign ECDSA P-256 signatures, SPDX SBOM attestations | `deploy/out/cosign.key`, `COSIGN_PASSWORD` | New key pair, images re-signed |
 | Audit and incident chains | SHA-256 hash chains | Database | None needed |
 
@@ -185,20 +176,20 @@ Operators sign in through Keycloak ([ADR 0007](../adr/0007-operator-login.md), [
 | ID | L | Topic | Status | Evidence or gap |
 |---|---|---|---|---|
 | 6.1.1 | 1 | Documented defenses against credential attacks | Met | Lockout after 5 failures and second factor ([ADR 0007](../adr/0007-operator-login.md)); gateway rate limits for tenants' traffic |
-| 6.1.2 | 2 | Documented list of context-specific words | Gap | None |
+| 6.1.2 | 2 | Documented list of context-specific words | Met | Listed in [ADR 0024](../adr/0024-operator-passwords-and-sessions.md) |
 | 6.1.3 | 2 | All authentication pathways documented | Met | Operators: Keycloak only. Gateways and scanner: shared tokens. Tenants' users: their issuers ([ADR 0007](../adr/0007-operator-login.md)) |
 | 6.2.1 | 1 | Passwords of at least 8 characters | Met | At least 14 ([realm](../../identity/keycloak/aegis-realm.json)) |
 | 6.2.2 | 1 | Users can change their password | Partial | Through Keycloak's account console; not exercised by a test |
 | 6.2.3 | 1 | Change needs the current password | Partial | Keycloak's behaviour; not exercised by a test |
-| 6.2.4 | 1 | Checked against the top 3,000 passwords | Gap | Keycloak's password blacklist policy is not configured |
+| 6.2.4 | 1 | Checked against the top 3,000 passwords | Met | Shorter than 14 characters, or on the list of leaked ones: refused ([realm](../../identity/keycloak/aegis-realm.json)); tried live by the [attack suite](../../lab/attack_simulator/__main__.py) |
 | 6.2.5 | 1 | No composition rules | Met | Length and "not the username or email" only ([realm](../../identity/keycloak/aegis-realm.json)) |
 | 6.2.6 | 1 | Password fields masked | Met | Keycloak's login page |
 | 6.2.7 | 1 | Paste and password managers allowed | Met | Keycloak's login page; nothing blocks them |
 | 6.2.8 | 1 | Password checked exactly as typed | Met | Keycloak |
 | 6.2.9 | 2 | Passwords of 64 characters or more allowed | Met | No maximum length configured |
 | 6.2.10 | 2 | No periodic password rotation | Met | No expiry policy |
-| 6.2.11 | 2 | Context-specific words refused | Gap | See 6.1.2 |
-| 6.2.12 | 2 | Checked against breached passwords | Gap | Not configured |
+| 6.2.11 | 2 | Context-specific words refused | Met | [realm](../../identity/keycloak/aegis-realm.json); tried live by the [attack suite](../../lab/attack_simulator/__main__.py) |
+| 6.2.12 | 2 | Checked against breached passwords | Met | The 17,074 passwords of 14 characters or more among the million most common leaked ones ([ADR 0024](../adr/0024-operator-passwords-and-sessions.md)); tried live by the [attack suite](../../lab/attack_simulator/__main__.py) |
 | 6.3.1 | 1 | Credential stuffing and brute force controls | Met | Keycloak brute-force protection ([realm](../../identity/keycloak/aegis-realm.json)) |
 | 6.3.2 | 1 | No default accounts | Partial | No default passwords anywhere (all generated by `dev.py env`), and OpenSearch's demo users are gone; but administrator accounts named `admin` or `postgres` exist in Keycloak, Grafana and Postgres |
 | 6.3.3 | 2 | Multi-factor authentication required | Met | A TOTP second factor for every operator ([realm](../../identity/keycloak/aegis-realm.json), [login.py](../../lab/attack_simulator/login.py)) |
@@ -206,7 +197,7 @@ Operators sign in through Keycloak ([ADR 0007](../adr/0007-operator-login.md), [
 | 6.4.1 | 1 | Initial passwords and activation codes random and short-lived | Partial | Lab operators get a generated password; there is no activation flow, and the password does not expire |
 | 6.4.2 | 1 | No password hints or secret questions | Met | None |
 | 6.4.3 | 2 | Password reset that keeps MFA | N/A | No self-service reset; an administrator resets in Keycloak |
-| 6.4.4 | 2 | Lost factor: identity proofing as at enrolment | Gap | No documented process |
+| 6.4.4 | 2 | Lost factor: identity proofing as at enrolment | Met | [Written process](processes.md): call back, two checks, a second administrator |
 | 6.5.1 | 2 | One-time codes usable once | Met | `otpPolicyCodeReusable: false` ([realm](../../identity/keycloak/aegis-realm.json)) |
 | 6.5.2 | 2 | Stored lookup secrets hashed | N/A | No recovery codes |
 | 6.5.3 | 2 | Codes and seeds from a CSPRNG | Met | Keycloak; the lab seed comes from Python's `secrets` ([dev.py](../../scripts/dev.py)) |
@@ -225,7 +216,7 @@ Operators sign in through Keycloak ([ADR 0007](../adr/0007-operator-login.md), [
 | ID | L | Topic | Status | Evidence or gap |
 |---|---|---|---|---|
 | 7.1.1 | 2 | Inactivity and absolute timeouts documented | Met | 30 minutes idle, 8 hours absolute ([ADR 0007](../adr/0007-operator-login.md), [security.py](../../control-plane/app/security.py)) |
-| 7.1.2 | 2 | Concurrent sessions defined | Gap | Unlimited, and not documented |
+| 7.1.2 | 2 | Concurrent sessions defined | Met | Five per person; one more ends the longest idle ([ADR 0024](../adr/0024-operator-passwords-and-sessions.md), [test_login.py](../../control-plane/tests/test_login.py)) |
 | 7.1.3 | 2 | Federated session systems documented | Met | [ADR 0007](../adr/0007-operator-login.md) |
 | 7.2.1 | 1 | Session tokens verified by the backend | Met | Server-side session table ([security.py](../../control-plane/app/security.py)) |
 | 7.2.2 | 1 | Dynamic session tokens, not static keys | Met | Created at each login |
@@ -234,12 +225,12 @@ Operators sign in through Keycloak ([ADR 0007](../adr/0007-operator-login.md), [
 | 7.3.1 | 2 | Inactivity timeout | Met | 30 minutes ([security.py](../../control-plane/app/security.py), [test_login.py](../../control-plane/tests/test_login.py)) |
 | 7.3.2 | 2 | Absolute session lifetime | Met | 8 hours ([security.py](../../control-plane/app/security.py)) |
 | 7.4.1 | 1 | Ended sessions unusable | Met | Logout deletes the server-side session ([auth.py](../../control-plane/app/api/auth.py)) |
-| 7.4.2 | 1 | Disabled accounts lose all sessions | Partial | Tenants' revoked tokens are refused within a measured time ([testing](../testing.md)); an operator disabled in Keycloak keeps a console session until it times out |
-| 7.4.3 | 2 | Option to end other sessions after a factor change | Gap | None |
+| 7.4.2 | 1 | Disabled accounts lose all sessions | Met | An operator removed here loses access at once, one disabled in Keycloak within 5 minutes ([test_login.py](../../control-plane/tests/test_login.py)); tenants' revoked tokens are refused within a measured time ([testing](../testing.md)) |
+| 7.4.3 | 2 | Option to end other sessions after a factor change | Met | *Your account* ends all other sessions and says to do so after a change ([Account.tsx](../../frontend/src/pages/Account.tsx), [test_login.py](../../control-plane/tests/test_login.py)); the change itself happens in Keycloak |
 | 7.4.4 | 2 | Visible logout | Met | In the console's header ([Shell.tsx](../../frontend/src/components/Shell.tsx)) |
-| 7.4.5 | 2 | Administrators can end users' sessions | Partial | In Keycloak; console sessions run on until they time out |
+| 7.4.5 | 2 | Administrators can end users' sessions | Met | *Log out everywhere* for a member of the tenant, and for anyone by the platform administrator ([members.py](../../control-plane/app/api/members.py), [test_login.py](../../control-plane/tests/test_login.py)) |
 | 7.5.1 | 2 | Reauthentication before changing authentication attributes | Partial | Those attributes live in Keycloak, which asks for the password; not tested |
-| 7.5.2 | 2 | Users can see and end their sessions | Gap | None |
+| 7.5.2 | 2 | Users can see and end their sessions | Met | Listed and ended on *Your account*; ending needs a password and code from the last 10 minutes ([test_login.py](../../control-plane/tests/test_login.py)) |
 | 7.6.1 | 2 | Relying party and provider sessions behave as documented | Partial | Documented; not tested end to end |
 | 7.6.2 | 2 | Sessions only by an explicit user action | Met | A session starts only from the login callback with matching state ([oidc.py](../../control-plane/app/oidc.py)) |
 
@@ -329,9 +320,9 @@ Operators sign in through Keycloak ([ADR 0007](../adr/0007-operator-login.md), [
 | 12.1.3 | 2 | mTLS client certificates checked | N/A | No mTLS |
 | 12.2.1 | 1 | TLS for all external-facing HTTP | Met | Envoy, the console, Keycloak, Prometheus, Alertmanager and Grafana serve HTTPS only ([ADR 0023](../adr/0023-tls-everywhere.md)); `dev.py attack` checks every published port ([dev.py](../../scripts/dev.py)); the browser tests reach the console and Keycloak over HTTPS, accepting exactly their two certificates ([playwright.config.ts](../../e2e/playwright.config.ts)) |
 | 12.2.2 | 1 | Publicly trusted certificates | Gap | The lab's edge certificates come from its own authority, since 127.0.0.1 has no public name; a deployment replaces the three (Envoy, console, Keycloak) with publicly trusted ones ([ADR 0023](../adr/0023-tls-everywhere.md)) |
-| 12.3.1 | 2 | Encryption for all inbound and outbound connections | Partial | TLS on every connection between the platform's services, plaintext and other authorities refused ([labtls_test.go](../../gateway/internal/labtls/labtls_test.go), [search_test.go](../../gateway/internal/search/search_test.go), [ADR 0023](../adr/0023-tls-everywhere.md)). Still plaintext: Envoy to the tenants' backends (HTTP in the lab), Keycloak's management port (health only), the scanner to ZAP's API on their own network |
+| 12.3.1 | 2 | Encryption for all inbound and outbound connections | Partial | TLS on every connection of the platform, to the tenants' backends and to their issuers; plaintext, other authorities and other names refused ([labtls_test.go](../../gateway/internal/labtls/labtls_test.go), [routes_test.go](../../gateway/internal/routes/routes_test.go), [keys_test.go](../../gateway/internal/auth/keys_test.go), [ADR 0023](../adr/0023-tls-everywhere.md)). Still plain HTTP: the call a scanned backend makes to the scanner, which carries a random word only |
 | 12.3.2 | 2 | TLS clients validate certificates | Met | Clients trust only the lab authority and check names: Go (`labtls`, no pgx fallback), the control plane ([tls.py](../../control-plane/app/tls.py)), libpq and JDBC with `verify-full`, Envoy matching `gateway`, Prometheus and Grafana; a certificate from another authority is refused ([labtls_test.go](../../gateway/internal/labtls/labtls_test.go)) |
-| 12.3.3 | 2 | TLS between internal HTTP services | Partial | Every internal HTTP service is HTTPS except Keycloak's management port (health only) and ZAP's API; see 12.3.1 |
+| 12.3.3 | 2 | TLS between internal HTTP services | Met | Every internal HTTP service, ZAP's API included; Keycloak's health port listens inside its container only ([compose.yaml](../../compose.yaml)) |
 | 12.3.4 | 2 | Trusted certificates internally | Met | Every internal certificate is issued by the lab authority, from `dev.py env` ([dev.py](../../scripts/dev.py)); the databases' also name the operator's services |
 
 ## V13 Configuration
@@ -370,7 +361,7 @@ Operators sign in through Keycloak ([ADR 0007](../adr/0007-operator-login.md), [
 
 | ID | L | Topic | Status | Evidence or gap |
 |---|---|---|---|---|
-| 15.1.1 | 1 | Documented remediation time frames | Gap | Fixable critical findings fail the build ([dev.py](../../scripts/dev.py) `deps`); no written time frames for the rest |
+| 15.1.1 | 1 | Documented remediation time frames | Met | [Written time frames](processes.md) |
 | 15.1.2 | 2 | Software bill of materials | Met | An SPDX SBOM per image, attached as a signed attestation ([deployment](../deployment.md)) |
 | 15.1.3 | 2 | Resource-heavy functions documented | Partial | Scans, search and load limits in their ADRs ([ADR 0014](../adr/0014-scanner.md), [ADR 0020](../adr/0020-search-and-incidents.md)); no single list |
 | 15.2.1 | 1 | Components within remediation time frames | Partial | No fixable critical vulnerabilities in any image or lock file (`dev.py deps`); see 15.1.1 |

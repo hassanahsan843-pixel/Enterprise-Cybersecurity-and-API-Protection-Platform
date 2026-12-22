@@ -64,7 +64,7 @@ export const options = {
 
 function issue(sub, extra = {}) {
   const body = { sub, ttl: 3600, claims: { roles: ["customer"], customer_id: "cust-100", account_ids: ["acc-1001", "acc-1003"] }, ...extra };
-  const reply = http.post("http://issuer:8000/bank-a/token", JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
+  const reply = http.post("https://issuer:8000/bank-a/token", JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
   return { ...BANK, Authorization: `Bearer ${reply.json("access_token")}` };
 }
 

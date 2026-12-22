@@ -10,11 +10,12 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy import delete, insert, select
 
+from app.api.auth import end_logins, end_sessions
 from app.config import settings
 from app.db import platform_tx, tenant_tx
 from app.models import AnalystIn, MemberIn
 from app.security import Operator, audit, require
-from app.tables import members
+from app.tables import members, sessions
 
 router = APIRouter(tags=["members"])
 COLUMNS = [members.c[n] for n in ("id", "tenant_id", "email", "role", "subject", "created_by", "created_at")]
@@ -49,6 +50,44 @@ async def remove_analyst(member_id: UUID, op: TenantWriter):
             raise HTTPException(404, "Not found, or not an analyst")
         await audit(c, op, "member.remove", "member", member_id, email=email)
     return Response(status_code=204)
+
+
+async def log_out(op: Operator, member) -> dict:
+    """End every session of a member, here and at the provider."""
+    which = sessions.c.member_id == member.id
+    async with platform_tx() as c:
+        count = len((await c.execute(select(sessions.c.id).where(which))).all())
+        tokens = await end_sessions(c, which)
+        await audit(
+            c,
+            op,
+            "member.log_out",
+            "member",
+            member.id,
+            tenant=member.tenant_id,
+            email=member.email,
+            ended=count,
+        )
+    await end_logins(tokens)
+    return {"ended": count}
+
+
+@router.post("/members/{member_id}/log-out")
+async def log_member_out(member_id: UUID, op: TenantWriter):
+    async with tenant_tx(op.tenant_id) as c:  # sees this tenant's members only
+        member = (await c.execute(select(*COLUMNS).where(members.c.id == member_id))).first()
+    if not member:
+        raise HTTPException(404, "Not found")
+    return await log_out(op, member)
+
+
+@router.post("/platform/members/{member_id}/log-out")
+async def log_anyone_out(member_id: UUID, op: PlatformWriter):
+    async with platform_tx() as c:
+        member = (await c.execute(select(*COLUMNS).where(members.c.id == member_id))).first()
+    if not member:
+        raise HTTPException(404, "Not found")
+    return await log_out(op, member)
 
 
 @router.get("/platform/members")

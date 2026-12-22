@@ -7,7 +7,7 @@ What is backed up, how to restore it, and what the last drill measured. Targets 
 | Store | Backed up | Why |
 |---|---|---|
 | PostgreSQL (`postgres` volume) | Yes: base backups and continuous WAL archive | Tenants, policies, audit and evidence chains, alerts, incidents, events |
-| Keycloak database (`identity` volume) | Not yet | Operators can be invited again; the realm comes from `identity/`. Planned with the operators in G7d |
+| Keycloak database (`identity` volume) | Yes: the same way, separately | Operators' accounts, passwords and one-time codes. Without them every operator would have to enrol again |
 | Kafka | No | A buffer. Events not yet stored are replayed from it or from the gateways' event directories |
 | OpenSearch | No | Rebuilt from PostgreSQL by the indexer |
 | Redis | No | Counters only |
@@ -18,6 +18,8 @@ What is backed up, how to restore it, and what the last drill measured. Targets 
 - **WAL archive.** `archive_command` copies every finished WAL segment to `/backup/wal`, at least once a minute (`archive_timeout=60`). A crash loses at most the segment being written: up to a minute of changes.
 - **Base backups.** `dev.py backup` runs `pg_basebackup` (plain format, WAL included) and then `pg_verifybackup` against the backup's manifest. The three newest are kept, and `pg_archivecleanup` removes WAL that only older backups needed.
 - **Where.** The `backups` volume, on the same machine as the database, and a copy off the machine (below).
+
+Keycloak's database (`identity-db`) is archived and backed up by the same commands to its own `identity-backups` volume.
 
 ## The copy off the machine
 
@@ -31,6 +33,8 @@ What is backed up, how to restore it, and what the last drill measured. Targets 
 **Keep `AEGIS_BACKUP_PASSWORD` somewhere other than this machine** (a password manager, or on paper in a safe). Without it the copies cannot be read; with only the machine's `.env`, a lost machine takes the key with it.
 
 **What is real and what stands in.** The copy, the encryption, the append-only store and the restore from it are real. The store runs on the same laptop, as a container with its own volume, because the lab has no second machine; in a deployment it runs elsewhere (another host, or object storage with object lock), and only `RESTIC_REPOSITORY` changes.
+
+Keycloak's backups travel apart: `identity-backup-ship`, with its own login at the store (`AEGIS_OFFSITE_IDENTITY_PASSWORD`) and its own key (`AEGIS_IDENTITY_BACKUP_PASSWORD`; keep a copy elsewhere too). The drill checks that neither login can read the other's copies.
 
 Off-site, at most about two minutes of changes are missing: a WAL segment waits up to a minute to be archived, then up to a minute to be copied.
 
@@ -63,6 +67,8 @@ It reads back and checks every encrypted pack (`restic check --read-data`), rest
    - `GET /api/v1/audit-logs/verify` for every tenant (`first_broken` must be null).
    - `GET /api/v1/incidents/{id}/evidence/verify` for open incidents.
    - The system health page.
+
+Keycloak's database is restored the same way: `identity-db` for `postgres`, `identity-backup-restore` for `backup-restore`, and the volumes `aegis_identity` and `aegis_identity-backups`.
 
 To restore to a point in time instead, before step 4 add `recovery_target_time = '…'` to `postgresql.auto.conf` in the data directory.
 
