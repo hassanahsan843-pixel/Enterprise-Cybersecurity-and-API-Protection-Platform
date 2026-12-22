@@ -1,6 +1,7 @@
 package labtls
 
 import (
+	"context"
 	"crypto/tls"
 	"time"
 
@@ -21,4 +22,23 @@ func Redis(addr, password string, secure *tls.Config) *redis.Client {
 		DialTimeout: time.Second, ReadTimeout: 100 * time.Millisecond, WriteTimeout: 100 * time.Millisecond,
 		PoolSize: RedisIdle, MinIdleConns: RedisIdle, MaxRetries: -1, ContextTimeoutEnabled: true,
 	})
+}
+
+// KeepWarm opens the connections again after Redis was away. The client does so
+// only when somebody asks for one, so the first requests after an outage would
+// each wait for a handshake, and be refused.
+func KeepWarm(ctx context.Context, c *redis.Client) {
+	tick := time.NewTicker(250 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			// A failure is reported by the requests that meet it.
+			ask, cancel := context.WithTimeout(ctx, time.Second)
+			_ = c.Ping(ask).Err()
+			cancel()
+		}
+	}
 }
