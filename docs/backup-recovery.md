@@ -74,14 +74,15 @@ To restore to a point in time instead, before step 4 add `recovery_target_time =
 
 ## Last drill
 
-Taken on the development laptop by `dev.py restore-drill`, which `dev.py e2e` runs every time:
+Taken on a GitHub Actions runner on 2026-12-22 by `dev.py restore-drill`, which `dev.py e2e` runs every time. Both databases are lost and restored:
 
 - Postgres was killed with SIGKILL while 50 requests a second arrived and a heartbeat row was committed every half second. Then its volume **and the local backup volume** were deleted: everything came back from the encrypted off-site copy.
 - Before the loss: the off-site store held no readable backup file, refused a deletion with 403, and a wrong key opened nothing.
-- The restore read back and checked all 15 packs of the off-site copy, restored 1.0 GiB, and verified 3,819 files; `pg_verifybackup` then checked the base backup against its manifest.
-- **Data lost:** the last **31.8 s** of writes, against 15 minutes.
-- **Recovery:** **27 s** from losing the disks to serving again, against 1 hour.
+- The restore read back and checked every pack of the off-site copies (40 and 43), and restored 139 MiB for the platform and 117 MiB for Keycloak; `pg_verifybackup` then checked each base backup against its manifest.
+- **Data lost:** the last **18.2 s** of the platform's writes and **14.9 s** of Keycloak's, against 15 minutes. An earlier drill on the busy laptop lost 34.1 s and 88.8 s.
+- **Recovery:** **30 s** from losing the disks to serving again, against 1 hour. The laptop took 68 s.
+- Keycloak's accounts and credentials came back unchanged.
 - Incidents written before and after the base backup came back with their evidence chains unchanged: the same head hash as when they were written.
 - Both tenants' audit chains verified.
 - Events from the outage were not lost: Kafka held them until the processor could store them again.
-- The restore was 239 MB on this laptop. A larger database takes longer to copy; time the drill again as data grows.
+- These databases are small. A larger database takes longer to copy; time the drill again as data grows.
