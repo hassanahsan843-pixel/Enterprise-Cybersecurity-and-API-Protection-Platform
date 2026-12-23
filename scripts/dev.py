@@ -1424,25 +1424,32 @@ def kube_rollback() -> None:
         )
 
 
+# kind's network drops a packet now and then while it applies network policies to
+# changing pods. TCP sends it again after 1, 3 and 7 seconds, so the watcher waits
+# 10 and looks the name up once. What the platform itself loses still counts: an
+# error, a refused connection, or a pod that is gone, which never answers.
 WATCH = """
-import base64, json, os, ssl, time, urllib.error, urllib.request
+import base64, functools, json, os, socket, ssl, time, urllib.error, urllib.request
 from datetime import datetime, timezone
 secure = ssl.create_default_context(cadata=base64.b64decode(os.environ["AEGIS_CA_CERT"]).decode())
-sent = failed = 0; first = said = time.monotonic(); what = []
+sent = failed = slow = 0; worst = 0.0; first = said = time.monotonic(); what = []
+socket.getaddrinfo = functools.cache(socket.getaddrinfo)
 while time.monotonic() - first < float(__import__("os").environ["SECONDS_"]):
     sent += 1; error = None; asked = time.monotonic()
     try:
-        urllib.request.urlopen(urllib.request.Request("https://envoy:8080/", headers={"Host": "bank-a.example"}), timeout=2, context=secure)
+        urllib.request.urlopen(urllib.request.Request("https://envoy:8080/", headers={"Host": "bank-a.example"}), timeout=10, context=secure)
     except urllib.error.HTTPError as e:
         if e.code >= 500:
             error = f"{e.code} {e.read(200)!r}"
     except Exception as e:
         error = repr(e)
+    took = time.monotonic() - asked
+    slow += took > 1; worst = max(worst, took)
     if error:
         failed += 1
-        what = [*what, f"{datetime.now(timezone.utc):%H:%M:%S.%f} after {time.monotonic() - asked:.2f} s: {error}"][-20:]
+        what = [*what, f"{datetime.now(timezone.utc):%H:%M:%S.%f} after {took:.2f} s: {error}"][-20:]
     if time.monotonic() - said > 1:
-        print(json.dumps({"sent": sent, "failed": failed, "what": what}), flush=True); said = time.monotonic()
+        print(json.dumps({"sent": sent, "failed": failed, "slow": slow, "worst": round(worst, 2), "what": what}), flush=True); said = time.monotonic()
     time.sleep(0.05)
 """
 
@@ -1484,10 +1491,13 @@ def kube_gate() -> None:
 
 
 def finish(pod: str) -> dict:
-    time.sleep(2)
+    time.sleep(12)  # a request still waiting must be counted too
     last = json.loads(kubectl("logs", pod, "-n", "aegis", "--tail=1", capture=True))
     kubectl("delete", "pod", pod, "-n", "aegis", "--wait=false")
-    print(f"watch: {last['failed']} of {last['sent']} requests got no decision (5xx or no answer)")
+    print(
+        f"watch: {last['failed']} of {last['sent']} requests got no decision (5xx or no answer); "
+        f"{last['slow']} took over 1 s, the slowest {last['worst']} s"
+    )
     for failure in last["what"]:
         print("watch:", failure)
     return last
