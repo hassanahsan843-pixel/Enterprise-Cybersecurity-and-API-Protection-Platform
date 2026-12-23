@@ -1,7 +1,7 @@
 {{- /*
 The databases, run by the CloudNativePG operator (dev.py kube-up installs it).
 Roles are those of database/init/10-roles.sh; their passwords are in Secrets that
-dev.py kube-deploy writes from .env, never in the chart.
+dev.py kube-deploy writes from the vault, never in the chart.
 */ -}}
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster

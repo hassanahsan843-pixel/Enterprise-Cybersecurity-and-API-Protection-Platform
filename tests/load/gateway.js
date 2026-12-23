@@ -73,6 +73,17 @@ export function setup() {
   };
 }
 
+// A wrong answer says what it was; each virtual user reports only its first.
+let told = false;
+function wrong(reply, want) {
+  wrongAnswers.add(1);
+  if (told) return;
+  told = true;
+  const { status, error, body, timings } = reply;
+  const at = new Date().toISOString();
+  console.error(`${at} wanted ${want}, got ${status} after ${Math.round(timings.duration)} ms: ${error || String(body).slice(0, 200)}`);
+}
+
 const any = (list) => list[Math.floor(Math.random() * list.length)];
 
 export function toBackend(data) {
@@ -85,7 +96,7 @@ export function toGateway(data) {
   if (Math.random() < 0.8) {
     const reply = http.get(`${api}/accounts/acc-1001`, { headers: good });
     viaGateway.add(reply.timings.duration);
-    if (!check(reply, { "legitimate request allowed": (r) => r.status === 200 })) wrongAnswers.add(1);
+    if (!check(reply, { "legitimate request allowed": (r) => r.status === 200 })) wrong(reply, 200);
     return;
   }
   const [path, headers, want] = any([
@@ -99,6 +110,6 @@ export function toGateway(data) {
   const reply = http.get(api + path, { headers });
   refused.add(reply.timings.duration);
   if (reply.status < 400) attacksAllowed.add(1);
-  else if (reply.status !== want) wrongAnswers.add(1);
+  else if (reply.status !== want) wrong(reply, want);
   check(reply, { "attack refused": (r) => r.status === want });
 }

@@ -3,7 +3,8 @@
 One section per alert. Every alert's `runbook_url` points here, and `dev.py lint`
 fails if a section is missing. Severities: **critical** pages someone now,
 **warning** is for the next working hours, **info** is for whoever looks at the
-dashboards. Commands are for the Compose lab; in Kubernetes use
+dashboards. Commands are for the Compose lab, with `dev.py` for
+`uv run --no-project scripts/dev.py`; in Kubernetes use
 `kubectl -n aegis logs` and `kubectl -n aegis rollout restart` in the same places.
 
 Before anything else, open **Platform → Health** in the console (platform
@@ -25,7 +26,7 @@ crashed, timed out or was unreachable. The platform failed closed, as designed, 
 nothing unauthorized got through, but legitimate users were refused.
 
 **Check:** `AegisGatewayDown` or `AegisGatewaysDown` firing? The *Gateway* dashboard
-shows decision time and refusals per instance. `docker compose logs gateway --since 15m`.
+shows decision time and refusals per instance. `dev.py compose logs gateway --since 15m`.
 
 **Fix:** a gateway that crashes in a loop usually cannot load a policy snapshot:
 see [policies unconfirmed](#policies-unconfirmed). If decision time is high
@@ -42,7 +43,7 @@ and refuses (then `slo-decided` follows).
 slowness shows as slow decisions on rate-limited routes.
 
 **Fix:** add gateway replicas (Kubernetes scales them on CPU); remove load that is
-not ours from the machine; check Redis (`docker compose logs redis`). For a lasting
+not ours from the machine; check Redis (`dev.py compose logs redis`). For a lasting
 regression, compare with the last load result in [testing](testing.md#load-suite)
 and profile with `AEGIS_PPROF=1`.
 
@@ -53,10 +54,10 @@ and profile with `AEGIS_PPROF=1`.
 write alerts. Enforcement is unaffected; analysts learn of attacks later.
 
 **Check:** `AegisConsumerLag`, the *Event pipeline* dashboard (lag and storage time),
-`docker compose logs detector --since 15m`.
+`dev.py compose logs detector --since 15m`.
 
 **Fix:** see [consumer lag](#consumer-lag). If the database is slow, check its health
-on the Health page and `docker compose logs postgres`.
+on the Health page and `dev.py compose logs postgres`.
 
 <a id="slo-stored"></a>
 ### Events stored within 5 s of their decision (99 %)
@@ -83,7 +84,7 @@ path, route and response code. Compare `gateway/envoy/envoy.yaml` with the last
 reviewed version (`git log -p gateway/envoy/envoy.yaml`).
 
 **Fix:** if a route skips the processor filter, revert the change to Envoy's
-configuration and restart Envoy (`docker compose restart envoy`). Treat any
+configuration and restart Envoy (`dev.py compose restart envoy`). Treat any
 answered request as a possible authorization bypass: open an incident and review
 the backend's logs for those request IDs.
 
@@ -92,13 +93,13 @@ the backend's logs for those request IDs.
 
 **Means:** no gateway is scraped. Envoy refuses every request (fail closed).
 
-**Check:** `docker compose ps gateway` and `docker compose logs gateway --since 10m`.
+**Check:** `dev.py compose ps gateway` and `dev.py compose logs gateway --since 10m`.
 A gateway exits at start when its keys are wrong or it cannot load a policy and has
 no saved bundle.
 
-**Fix:** `docker compose up -d gateway`. If it exits because of policies, see
+**Fix:** `dev.py compose up -d gateway`. If it exits because of policies, see
 [policies unconfirmed](#policies-unconfirmed); because of keys, compare the
-public keys in `.env` with the control plane's signing key.
+public keys in the vault with the control plane's signing key.
 
 <a id="gateway-down"></a>
 ### AegisGatewayDown (warning)
@@ -116,7 +117,7 @@ replaced by a deploy shows here for a minute and clears itself.
 answer. Enforcement is unaffected. Its consumer group's lag grows, and it catches up
 when it comes back.
 
-**Fix:** `docker compose logs <worker> --since 10m`, then `docker compose up -d <worker>`.
+**Fix:** `dev.py compose logs <worker> --since 10m`, then `dev.py compose up -d <worker>`.
 
 ## Events
 
@@ -128,7 +129,7 @@ queue was full while Kafka was away (ordinary events go first, by design), the
 event directory was full, or a saved file was damaged. Decisions were still
 enforced; the record of them is incomplete.
 
-**Check:** was Kafka down? (`docker compose ps kafka`) Is the directory full?
+**Check:** was Kafka down? (`dev.py compose ps kafka`) Is the directory full?
 (`AegisSpoolFilling`) The Health page shows each gateway's directory use.
 
 **Fix:** restore Kafka; free space in the bundle volume. Record the gap in the
@@ -164,7 +165,7 @@ an outage drains by itself; watch that it falls.
 **Means:** Kafka is unreachable and the gateways keep important events on disk. At
 full, new events are lost (counted in `AegisEventsLost`). Enforcement is unaffected.
 
-**Fix:** bring Kafka back (`docker compose up -d kafka`); the gateways send the saved
+**Fix:** bring Kafka back (`dev.py compose up -d kafka`); the gateways send the saved
 events and the directory empties. If Kafka will be away for long, give the volume
 more space or raise `AEGIS_SPOOL_LIMIT_BYTES`.
 
@@ -178,7 +179,7 @@ enforcing its last signed bundle. When the bundle reaches its maximum age (1 hou
 by default), critical routes deny and others continue with an alert; the critical
 alert fires at 45 minutes.
 
-**Check:** `docker compose ps control-plane`; `docker compose logs control-plane --since 15m`;
+**Check:** `dev.py compose ps control-plane`; `dev.py compose logs control-plane --since 15m`;
 the Health page shows each gateway's last contact.
 
 **Fix:** restore the control plane (and Postgres, which it needs to build bundles).
@@ -191,7 +192,7 @@ and policy changes may not be in force.
 **Means:** a gateway fetched a bundle it could not use: bad signature, older version
 than it has, or a tenant policy that does not compile. It keeps the previous one.
 
-**Check:** `docker compose logs gateway --since 15m | grep -i bundle`.
+**Check:** `dev.py compose logs gateway --since 15m | grep -i bundle`.
 
 **Fix:** a bad signature means mismatched keys or tampering: compare
 `AEGIS_BUNDLE_PUBLIC_KEY` with the control plane's key and treat an unexplained
@@ -230,7 +231,7 @@ incident for it. Raise the rule's limit only if the alerts are useful.
 **Means:** OpenSearch refused events (mapping conflict, index limits, or it was
 full). They are stored in Postgres; only search misses them.
 
-**Fix:** `docker compose logs indexer --since 15m` names the reason. Fix the index,
+**Fix:** `dev.py compose logs indexer --since 15m` names the reason. Fix the index,
 then let the indexer catch up; events in Postgres are not lost.
 
 <a id="scoring-not-ready"></a>
@@ -239,7 +240,7 @@ then let the indexer catch up; events in Postgres are not lost.
 **Means:** the scoring worker is not running. The platform works without machine
 learning by design: rules and statistics continue, model signals expire.
 
-**Fix:** `docker compose logs ml-worker`; it refuses to start models whose hash
+**Fix:** `dev.py compose logs ml-worker`; it refuses to start models whose hash
 does not match the registry, which is correct.
 
 <a id="model-drift"></a>

@@ -30,7 +30,7 @@ and third-party alike:
    findings in third-party images are printed, to be dealt with by updating them;
 4. signs it and attaches the SBOM as a signed attestation, with cosign and a key of
    this staging environment (`deploy/out/cosign.key`, its password `COSIGN_PASSWORD`
-   in `.env`). Nothing is sent to a public transparency log;
+   in the vault). Nothing is sent to a public transparency log;
 5. verifies every signature again, then installs or upgrades the Helm release with
    the digests (`deploy/out/images.json`) and waits until every workload is ready
    and both jobs (migrations, Kafka topics) have finished.
@@ -56,7 +56,7 @@ CI runs it for every pull request, on a machine of its own.
 
 `dev.py kube-status` lists pods, volumes, autoscalers and the release history;
 `dev.py kube-down` deletes the cluster and the registry. Stop the Compose stack
-first (`docker compose stop`) on a laptop: both together need more memory than
+first (`dev.py compose stop`) on a laptop: both together need more memory than
 Docker has.
 
 ## What the chart does
@@ -65,10 +65,10 @@ Docker has.
 compose.yaml** by `deploy/kube_values.py` into `values-services.yaml` (and a copy of
 `envoy.yaml` with the two addresses that differ). `dev.py lint` fails if either is
 out of date, so the two descriptions cannot drift apart. Secrets are never in it:
-every `${NAME}` Compose fills from `.env` becomes a reference to the key `NAME` of
-the Secret `aegis-secrets`, which `kube-deploy` writes from `.env` through standard
-input. The lab authority's private key is left out: it stays on the machine that
-issues certificates.
+every `${NAME}` Compose fills with a secret becomes a reference to the key `NAME` of
+the Secret `aegis-secrets`, which `kube-deploy` writes from the vault through standard
+input. The lab authority's private key is not in it: the vault does not give it to the
+role that deploys ([ADR 0025](adr/0025-secrets-vault.md)).
 
 | Concern | How |
 |---|---|
@@ -97,7 +97,7 @@ issues certificates.
 - ZAP, the attacker and the partner on the lab's "internet" stay with Compose; the
   attack cases that need them do not apply in the cluster.
 - OpenSearch runs with its security plugin, as with Compose: the certificates and
-  users' passwords reach it as secrets from `.env`.
+  users' passwords reach it as secrets.
 - The off-site backup copy runs with Compose only.
 - Monitoring (Prometheus, Alertmanager, Grafana) runs with Compose only; see
   [operations](operations.md#limits).

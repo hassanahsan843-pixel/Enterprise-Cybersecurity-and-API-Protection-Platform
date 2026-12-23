@@ -14,7 +14,7 @@ isolated, but anyone on one of them could read passwords, tokens and events.
 ## Decision
 
 - **One lab certificate authority** issues every server certificate. `dev.py env`
-  creates them (ECDSA P-256, valid 825 days) and stores them in `.env` as
+  creates them (ECDSA P-256, valid 825 days) and stores them (in the vault since [ADR 0025](0025-secrets-vault.md)) as
   base64-encoded PEM. Kubernetes receives the same values as Secrets. The
   authority's key goes in and out of the issuing script through pipes, never on
   a command line. The database certificates also name the operator's services
@@ -60,8 +60,8 @@ isolated, but anyone on one of them could read passwords, tokens and events.
 - The lab authority is private: browsers outside the tests do not trust it. A
   deployment replaces the three edge certificates (Envoy, console, Keycloak) with
   publicly trusted ones (ASVS 12.2.2).
-- Certificates are not rotated automatically. To renew one, delete its two lines
-  from `.env`, run `dev.py env`, and restart the services that use it.
+- Certificates are not rotated automatically. To renew one, run
+  `dev.py rotate` with its `_CERT` and `_KEY` names, and recreate the services that use it.
 
 ## Later: backends, issuers, ZAP
 

@@ -95,6 +95,7 @@ Anonymous internet client; authenticated customer; malicious or careless tenant 
 | T77 | Spoofing | Someone between the gateway and a tenant's issuer answers with their own signing keys, and then signs any token | Key sets only over TLS from a trusted, matching certificate; `http://` refused when a tenant is registered | Proven ([keys_test.go](../../gateway/internal/auth/keys_test.go)); found after G7: the lab used plain HTTP here until then |
 | T78 | Spoofing | An operator's password is one that was leaked elsewhere, or easy to guess here | Leaked, short and context-specific passwords refused; a second factor | Proven live in the attack suite |
 | T79 | Spoofing | A forgotten or stolen console session goes on unnoticed | Sessions listed for their owner, five at most, ended by them or an administrator | Proven ([test_login.py](../../control-plane/tests/test_login.py)) |
+| T80 | Disclosure | Someone reads the platform's secrets on the machine that deploys it, or uses that login to sign certificates | A vault: encrypted storage, short logins, a record of every read, the authority's key out of the deploying role's reach | Proven (`dev.py vault-check`). On one laptop the vault's key is on the same disk ([ADR 0025](../adr/0025-secrets-vault.md)) |
 
 ## Accepted limits
 

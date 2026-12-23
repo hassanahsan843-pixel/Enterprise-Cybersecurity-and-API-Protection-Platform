@@ -21,6 +21,7 @@ jobs:
       # A shared runner is several times slower than the machine the limit is for
       # (docs/testing.md). What the load test says about correctness stays strict.
       LOAD_P95_MS: 500
+      LIVE_RATE: 200
     strategy:
       fail-fast: false
       matrix:
@@ -38,7 +39,7 @@ jobs:
       - run: uv run --no-project scripts/dev.py ${{ matrix.step }}
       - name: Container logs
         if: failure() && (matrix.step == 'unit' || matrix.step == 'e2e')
-        run: docker compose logs --tail 60
+        run: uv run --no-project scripts/dev.py compose logs --tail 60
       - name: Cluster state
         if: failure() && matrix.step == 'kube-gate'
         run: |

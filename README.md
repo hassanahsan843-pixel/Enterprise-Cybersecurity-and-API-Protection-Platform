@@ -34,12 +34,12 @@ uv run --no-project scripts/dev.py attack
 | `https://127.0.0.1:18080` | Gateway (hosts `bank-a.lab.test`, `bank-b.lab.test`) |
 | `https://127.0.0.1:18000/docs` | Control plane API |
 | `https://127.0.0.1:18000/api/v1/auth/login` | Operator login, for example as `bank-a-admin` |
-| `https://127.0.0.1:18300` | Grafana dashboards: user `admin`, password `GRAFANA_ADMIN_PASSWORD` in `.env` ([operations](docs/operations.md)) |
+| `https://127.0.0.1:18300` | Grafana dashboards: user `admin`, password from `dev.py secret GRAFANA_ADMIN_PASSWORD` ([operations](docs/operations.md)) |
 | `https://127.0.0.1:18093` | Alertmanager |
 
-Every address uses TLS with a certificate from the lab's own authority ([ADR 0023](docs/adr/0023-tls-everywhere.md)). To have a browser or client trust it, import the authority: `dev.py env` writes it base64-encoded as `AEGIS_CA_CERT` in `.env`.
+Every address uses TLS with a certificate from the lab's own authority ([ADR 0023](docs/adr/0023-tls-everywhere.md)). To have a browser or client trust it, import the authority: `dev.py secret AEGIS_CA_CERT` prints it base64-encoded.
 
-The password of every lab operator is `AEGIS_LAB_PASSWORD` in `.env`. This prints the current one-time code, which works once:
+Secrets are in a vault ([ADR 0025](docs/adr/0025-secrets-vault.md)), so use `dev.py compose …` in place of `docker compose …`. The password of every lab operator is printed by `dev.py secret AEGIS_LAB_PASSWORD`. This prints the current one-time code, which works once:
 
 ```powershell
 uv run --no-project scripts/dev.py code

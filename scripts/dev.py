@@ -22,6 +22,8 @@ import time
 from pathlib import Path
 from secrets import token_hex
 
+import vault
+
 ROOT = Path(__file__).resolve().parent.parent
 G0 = ROOT / "experiments" / "g0"
 
@@ -34,9 +36,15 @@ RUFF = "ruff@0.17.7"
 SKIP_DIRS = {".git", ".venv", "node_modules"}
 
 
+def child_env(cmd=("docker", "compose")) -> dict[str, str] | None:
+    """Compose gets the platform's secrets from the vault. No other program is given them."""
+    return os.environ | dotenv() if tuple(cmd[:2]) == ("docker", "compose") else None
+
+
 def run(*cmd: str, cwd: Path = ROOT, check: bool = True) -> int:
     print("+", " ".join(cmd), flush=True)
-    code = subprocess.run(cmd, cwd=cwd, check=False).returncode
+    # Another folder is an experiment with a Compose project of its own.
+    code = subprocess.run(cmd, cwd=cwd, check=False, env=child_env(cmd) if cwd == ROOT else None).returncode
     if check and code:
         sys.exit(code)
     return code
@@ -343,21 +351,17 @@ print(json.dumps(out))
 
 def lab_tls() -> ssl.SSLContext:
     """Client settings for the platform's published ports: the lab authority only."""
-    ca = dict(re.findall(r"^(\w+)=(.+)$", (ROOT / ".env").read_text(encoding="utf-8"), re.MULTILINE))[
-        "AEGIS_CA_CERT"
-    ]
+    ca = dotenv()["AEGIS_CA_CERT"]
     return ssl.create_default_context(cadata=base64.b64decode(ca).decode())
 
 
-def env() -> None:
-    """Add missing secrets to .env. Existing values are never changed."""
-    target = ROOT / ".env"
-    text = target.read_text(encoding="utf-8") if target.exists() else ""
-    have = dict(re.findall(r"^(\w+)=(.+)$", text, re.MULTILINE))
-    names = re.findall(r"^(\w+)=", (ROOT / ".env.example").read_text(encoding="utf-8"), re.MULTILINE)
-    if have.keys() >= set(names):
-        return
-    for name in names:
+def names() -> list[str]:
+    return re.findall(r"^(\w+)=", (ROOT / ".env.example").read_text(encoding="utf-8"), re.MULTILINE)
+
+
+def generate(have: dict[str, str]) -> None:
+    """Add what is missing. Existing values are never changed."""
+    for name in names():
         if not name.endswith("_PUBLIC_KEY") and name not in TLS_NAMES:
             have.setdefault(name, token_hex(32))
     if not have.keys() >= TLS_NAMES:
@@ -381,8 +385,115 @@ def env() -> None:
         text=True,
     ).stdout.split()
     have.update(zip(pairs, public, strict=True))
-    target.write_text("".join(f"{k}={v}\n" for k, v in have.items()), encoding="utf-8", newline="\n")
-    print("env: added missing secrets to .env")
+
+
+SECRETS: dict[str, str] = {}  # read once per run
+
+
+def store(change) -> None:
+    """Change the secrets as the role that may, then forget what this run had read."""
+    with vault.Session("issue") as s:
+        platform, at = s.read("platform")
+        authority, authority_at = s.read("authority")
+        have = platform | authority
+        change(have)
+        apart = {k: v for k, v in have.items() if k in vault.AUTHORITY}
+        rest = {k: v for k, v in have.items() if k not in vault.AUTHORITY}
+        # The authority first: certificates without the key that signed them could not be renewed.
+        if apart != authority:
+            s.write("authority", apart, authority_at)
+        if rest != platform:
+            s.write("platform", rest, at)
+        SECRETS.clear()
+
+
+def from_file() -> dict[str, str]:
+    """Secrets in .env, where they were kept before ADR 0025."""
+    file = ROOT / ".env"
+    text = file.read_text(encoding="utf-8") if file.exists() else ""
+    return {k: v for k, v in re.findall(r"^(\w+)=(.+)$", text, re.MULTILINE) if k in names()}
+
+
+def env() -> None:
+    """Create missing secrets in the vault. Moves those of an older .env there first."""
+    if SECRETS:
+        return
+    old, held = from_file(), vault.deployed()
+    if not old and held.keys() >= set(names()) - vault.AUTHORITY:
+        SECRETS.update(held)
+        return
+
+    def change(have: dict[str, str]) -> None:
+        if differ := sorted(k for k, v in old.items() if have.get(k, v) != v):
+            sys.exit(
+                f"env: .env and the vault disagree about {', '.join(differ)}. Remove the wrong ones from .env."
+            )
+        have.update(old)
+        generate(have)
+
+    store(change)  # reads back what it wrote
+    print("env: added missing secrets to the vault")
+    if old:
+        file = ROOT / ".env"
+        # Lines that are not ours stay.
+        rest = [x for x in file.read_text(encoding="utf-8").splitlines() if x.split("=")[0] not in old]
+        if any(x.strip() for x in rest):
+            file.write_text("\n".join(rest) + "\n", encoding="utf-8", newline="\n")
+        else:
+            file.unlink()
+        print(f"env: moved {len(old)} secrets from .env to the vault and removed them from the file")
+
+
+def dotenv() -> dict[str, str]:
+    """What the platform runs with, from the vault. Created first if need be."""
+    env()
+    if not SECRETS:
+        SECRETS.update(vault.deployed())
+    return SECRETS
+
+
+def secret(name: str) -> None:
+    """Print one secret."""
+    if name not in dotenv():
+        sys.exit(f"no secret {name}")
+    print(dotenv()[name])
+
+
+# Data written with these cannot be read with new ones.
+KEPT = {"AEGIS_BACKUP_PASSWORD", "AEGIS_IDENTITY_BACKUP_PASSWORD"}
+
+
+def rotate(*chosen: str) -> None:
+    """Replace secrets by new ones and destroy the old versions. Services take them when recreated."""
+    if not chosen or (unknown := set(chosen) - set(names())):
+        sys.exit(f"rotate: name secrets of .env.example{', not ' + ', '.join(unknown) if chosen else ''}")
+    if stay := KEPT & set(chosen):
+        sys.exit(f"rotate: {', '.join(stay)}: existing backups need it. Add a key with restic instead.")
+
+    def change(have: dict[str, str]) -> None:
+        for name in chosen:
+            have.pop(name, None)
+        generate(have)
+
+    store(change)
+    with vault.Session("issue") as s:
+        for name in ("platform", "authority"):
+            _, at = s.read(name)
+            if at > 1:
+                s.destroy(name, list(range(max(1, at - 10), at)))
+    print(f"rotate: replaced {', '.join(chosen)}; the old versions are destroyed")
+
+
+def compose(*args: str) -> None:
+    """Docker Compose with the platform's secrets: `dev.py compose logs gateway`."""
+    env()
+    sys.exit(run("docker", "compose", *args, check=False))
+
+
+def vault_check() -> None:
+    """The vault's own promises, checked on the running one."""
+    env()
+    vault.check()
 
 
 def up() -> None:
@@ -400,7 +511,11 @@ def together(jobs: dict[str, tuple[list[str], dict[str, str]]]) -> None:
             print("+", " ".join(cmd), flush=True)
             with (Path(tmp) / name).open("wb") as log:
                 started[name] = subprocess.Popen(
-                    cmd, cwd=ROOT, env=os.environ | extra, stdout=log, stderr=subprocess.STDOUT
+                    cmd,
+                    cwd=ROOT,
+                    env=(child_env(cmd) or os.environ) | extra,
+                    stdout=log,
+                    stderr=subprocess.STDOUT,
                 )
         for name, process in started.items():
             if process.wait():
@@ -455,11 +570,9 @@ def fast_tests() -> None:
 
 
 def code() -> None:
-    """Print the lab operators' current one-time code. The password is AEGIS_LAB_PASSWORD in .env."""
-    secret = re.search(
-        r"^AEGIS_LAB_OTP_SECRET=(.+)$", (ROOT / ".env").read_text(encoding="utf-8"), re.MULTILINE
-    )
-    digest = hmac.digest(secret[1].encode(), (int(time.time()) // 30).to_bytes(8), "sha1")
+    """Print the lab operators' current one-time code. Their password: `dev.py secret AEGIS_LAB_PASSWORD`."""
+    secret = dotenv()["AEGIS_LAB_OTP_SECRET"]
+    digest = hmac.digest(secret.encode(), (int(time.time()) // 30).to_bytes(8), "sha1")
     start = digest[-1] & 15
     print(f"{(int.from_bytes(digest[start : start + 4]) & 0x7FFFFFFF) % 1_000_000:06d}")
 
@@ -471,11 +584,11 @@ def down() -> None:
 
 
 def unit() -> None:
-    """Go tests with a real Redis and Postgres, and the control plane tests."""
-    env()
+    """The vault's checks, Go tests with a real Redis and Postgres, and the control plane tests."""
+    vault_check()
     run("docker", "compose", "up", "-d", "--wait", "postgres", "redis", "kafka", "opensearch")
     fast_tests()  # before the Go tests: they also prepare the test database
-    secret = dict(re.findall(r"^(\w+)=(.+)$", (ROOT / ".env").read_text(encoding="utf-8"), re.MULTILINE))
+    secret = dotenv()
     # Passed to Docker by name, so the values are not printed.
     os.environ["TEST_REDIS_PASSWORD"] = secret["AEGIS_REDIS_PASSWORD"]
     os.environ["TEST_EVENTS_URL"] = (
@@ -601,6 +714,7 @@ def attack() -> None:
     exposed = subprocess.run(
         ["docker", "compose", "ps", "--format", "{{.Service}} {{.Ports}}"],
         cwd=ROOT,
+        env=child_env(),
         check=True,
         capture_output=True,
         text=True,
@@ -675,12 +789,17 @@ def events_outage(simulate) -> None:
 def rolling_restart() -> None:
     """Replace the gateways one at a time under traffic. Not one request may fail."""
     gateways = subprocess.run(
-        ["docker", "compose", "ps", "-q", "gateway"], cwd=ROOT, check=True, capture_output=True, text=True
+        ["docker", "compose", "ps", "-q", "gateway"],
+        cwd=ROOT,
+        env=child_env(),
+        check=True,
+        capture_output=True,
+        text=True,
     ).stdout.split()
     traffic = ["docker", "compose", "run", "--rm", "--no-deps", "-e", "RATE=300", "-e", "DURATION=60s"]
     traffic += ["-e", "ONLY=gateway", "load", "/scripts/gateway.js"]
     print("+", " ".join(traffic), "(in the background)", flush=True)
-    with subprocess.Popen(traffic, cwd=ROOT) as load:
+    with subprocess.Popen(traffic, cwd=ROOT, env=child_env()) as load:
         time.sleep(10)
         for gateway in gateways:
             began = time.monotonic()
@@ -693,6 +812,9 @@ def rolling_restart() -> None:
             print(f"gateway {gateway[:12]} replaced in {time.monotonic() - began:.0f}s", flush=True)
             time.sleep(5)  # Envoy sees it serving before the next one goes
     if load.returncode:
+        for gateway in gateways:  # since its restart
+            seen = scrape(gateway, 9002).items()
+            print(gateway[:12], {k: int(v) for k, v in seen if k.startswith("aegis_decisions_total")})
         sys.exit("rolling restart: requests failed or were answered wrongly while gateways were replaced")
     print("PASS  both gateways replaced under 300 requests a second without a failed request", flush=True)
 
@@ -728,7 +850,7 @@ def provider_outage() -> None:
     """Stop the identity provider once an operator has logged in."""
     drill = ["docker", "compose", "run", "--rm", "--no-deps", "-T", "simulator", "degraded", "keycloak"]
     print("+", " ".join(drill), flush=True)
-    with subprocess.Popen(drill, cwd=ROOT, stdout=subprocess.PIPE, text=True) as simulator:
+    with subprocess.Popen(drill, cwd=ROOT, env=child_env(), stdout=subprocess.PIPE, text=True) as simulator:
         assert simulator.stdout
         for line in simulator.stdout:
             print(line, end="", flush=True)
@@ -757,14 +879,14 @@ def psql(sql: str, db: str = "postgres") -> str:
     user, name, *_ = DATABASES[db]
     return subprocess.run(
         ["docker", "compose", "exec", "-T", "-u", "postgres", db, "psql", "-U", user, "-d", name, "-tAc", sql],
-        cwd=ROOT, check=True, capture_output=True, text=True,
+        cwd=ROOT, env=child_env(), check=True, capture_output=True, text=True,
     ).stdout.strip()  # fmt: skip
 
 
 def in_postgres(script: str, db: str = "postgres") -> str:
     return subprocess.run(
         ["docker", "compose", "exec", "-T", "-u", "postgres", "-e", f"PGUSER={DATABASES[db][0]}", db, "sh", "-c", script],
-        cwd=ROOT, check=True, capture_output=True, text=True,
+        cwd=ROOT, env=child_env(), check=True, capture_output=True, text=True,
     ).stdout.strip()  # fmt: skip
 
 
@@ -797,17 +919,17 @@ def backup() -> None:
 def shipped(db: str = "postgres") -> float:
     """When a database's backup volume was last copied off the machine, completely."""
     out = subprocess.run(["docker", "compose", "exec", "-T", f"{DATABASES[db][4]}-ship", "cat", "/tmp/shipped"],
-                         check=False, cwd=ROOT, capture_output=True, text=True).stdout  # fmt: skip
+                         check=False, cwd=ROOT, env=child_env(), capture_output=True, text=True).stdout  # fmt: skip
     return float(out.strip() or 0)
 
 
 def offsite_checks() -> None:
     """The off-site store holds only ciphertext, refuses deletions, and is useless without the key."""
-    secret = dict(re.findall(r"^(\w+)=(.+)$", (ROOT / ".env").read_text(encoding="utf-8"), re.MULTILINE))
+    secret = dotenv()
     plain = subprocess.run(
         ["docker", "compose", "exec", "-T", "offsite", "sh", "-c",
          "grep -rl 'START WAL LOCATION' /data/postgres /data/identity | wc -l"],
-        cwd=ROOT, check=True, capture_output=True, text=True,
+        cwd=ROOT, env=child_env(), check=True, capture_output=True, text=True,
     ).stdout.strip()  # fmt: skip
     if plain != "0":
         sys.exit(f"restore drill: {plain} files in the off-site store are readable without the key")
@@ -842,7 +964,7 @@ def offsite_checks() -> None:
     wrong = subprocess.run(
         ["docker", "compose", "exec", "-T", "-e", "RESTIC_PASSWORD=not-the-key", "backup-ship", "sh", "-c",
          "RESTIC_CACERT=/tmp/ca.pem RESTIC_CACHE_DIR=/tmp/cache restic snapshots"],
-        check=False, cwd=ROOT, capture_output=True, text=True,
+        check=False, cwd=ROOT, env=child_env(), capture_output=True, text=True,
     )  # fmt: skip
     if wrong.returncode == 0:
         sys.exit("restore drill: the off-site copies opened with a wrong key")
@@ -863,7 +985,7 @@ def bring_back(db: str, copier: str) -> None:
     def inside(script: str, capture: bool = False) -> str:
         return subprocess.run(
             ["docker", "compose", "run", "--rm", "--no-deps", "-T", "--entrypoint", "sh", db, "-c", script],
-            cwd=ROOT, check=True, stdout=subprocess.PIPE if capture else None, text=True,
+            cwd=ROOT, env=child_env(), check=True, stdout=subprocess.PIPE if capture else None, text=True,
         ).stdout or ""  # fmt: skip
 
     inside("chown postgres:postgres /backup")
@@ -891,7 +1013,7 @@ def restore_drill() -> None:
     def mark(phase: str) -> str:
         printed = subprocess.run(
             ["docker", "compose", "run", "--rm", "--no-deps", "-T", "simulator", "restore", "mark", run_id, phase],
-            cwd=ROOT, check=True, capture_output=True, text=True,
+            cwd=ROOT, env=child_env(), check=True, capture_output=True, text=True,
         ).stdout  # fmt: skip
         return json.loads(printed.strip().splitlines()[-1])["head"]
 
@@ -912,7 +1034,7 @@ def restore_drill() -> None:
         psql("CREATE TABLE IF NOT EXISTS restore_drill_ticks (at timestamptz NOT NULL)", db)
         ticker = subprocess.Popen(
             ["docker", "compose", "exec", "-T", "-u", "postgres", db, "psql", "-q", "-U", user, "-d", name],
-            cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True,
+            cwd=ROOT, env=child_env(), stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True,
         )  # fmt: skip
         assert ticker.stdin
         ticker.stdin.write("INSERT INTO restore_drill_ticks VALUES (clock_timestamp()) \\watch 0.5\n")
@@ -922,8 +1044,11 @@ def restore_drill() -> None:
     traffic = ["docker", "compose", "run", "--rm", "--no-deps", "-e", "RATE=50", "-e", "DURATION=300s"]
     traffic += ["-e", "ONLY=gateway", "load", "/scripts/gateway.js"]
     print("+", " ".join(traffic), "(in the background)", flush=True)
-    with subprocess.Popen(traffic, cwd=ROOT, stdout=subprocess.DEVNULL) as load:
-        time.sleep(75)  # longer than archive_timeout, so the second incident is archived
+    with subprocess.Popen(traffic, cwd=ROOT, env=child_env(), stdout=subprocess.DEVNULL) as load:
+        time.sleep(5)
+        if any(ticker.poll() is not None for ticker in tickers):
+            sys.exit("restore drill: a heartbeat stopped, so the loss could not be measured")
+        time.sleep(70)  # with the 5: longer than archive_timeout, so the second incident is archived
         # The loss is measured from heartbeats that reached the off-site copy: wait for a WAL
         # segment written after they began, then for a copy that started after it (the second
         # one to finish). A fixed wait sometimes ended before any heartbeat had left.
@@ -1034,11 +1159,6 @@ def tools(*cmd: str, check: bool = True, capture: bool = False, stdin: str | Non
 
 def kubectl(*args: str, capture: bool = False, check: bool = True, stdin: str | None = None) -> str:
     return tools("kubectl", *args, capture=capture, check=check, stdin=stdin)
-
-
-def dotenv() -> dict[str, str]:
-    env()
-    return dict(re.findall(r"^(\w+)=(.+)$", (ROOT / ".env").read_text(encoding="utf-8"), re.MULTILINE))
 
 
 def firing() -> set[tuple[str, str]]:
@@ -1207,8 +1327,8 @@ def kube_deploy() -> None:
 
 def release(*extra: str, check: bool = True) -> int:
     """Install or upgrade the release from deploy/out/images.json."""
-    # The authority's key stays on this machine: whoever holds it can stand in for any service.
-    secrets = {k: v for k, v in dotenv().items() if k != "AEGIS_CA_KEY"}
+    # Without the authority's key, which the deploying role cannot read (ADR 0025).
+    secrets = dict(dotenv())
     namespace = {
         "apiVersion": "v1", "kind": "Namespace",
         "metadata": {"name": "aegis", "labels": {
@@ -1304,20 +1424,32 @@ def kube_rollback() -> None:
         )
 
 
+# kind's network drops a packet now and then while it applies network policies to
+# changing pods. TCP sends it again after 1, 3 and 7 seconds, so the watcher waits
+# 10 and looks the name up once. What the platform itself loses still counts: an
+# error, a refused connection, or a pod that is gone, which never answers.
 WATCH = """
-import base64, json, os, ssl, time, urllib.error, urllib.request
+import base64, functools, json, os, socket, ssl, time, urllib.error, urllib.request
+from datetime import datetime, timezone
 secure = ssl.create_default_context(cadata=base64.b64decode(os.environ["AEGIS_CA_CERT"]).decode())
-sent = failed = 0; first = said = time.monotonic()
+sent = failed = slow = 0; worst = 0.0; first = said = time.monotonic(); what = []
+socket.getaddrinfo = functools.cache(socket.getaddrinfo)
 while time.monotonic() - first < float(__import__("os").environ["SECONDS_"]):
-    sent += 1
+    sent += 1; error = None; asked = time.monotonic()
     try:
-        urllib.request.urlopen(urllib.request.Request("https://envoy:8080/", headers={"Host": "bank-a.example"}), timeout=2, context=secure)
+        urllib.request.urlopen(urllib.request.Request("https://envoy:8080/", headers={"Host": "bank-a.example"}), timeout=10, context=secure)
     except urllib.error.HTTPError as e:
-        failed += e.code >= 500
-    except Exception:
+        if e.code >= 500:
+            error = f"{e.code} {e.read(200)!r}"
+    except Exception as e:
+        error = repr(e)
+    took = time.monotonic() - asked
+    slow += took > 1; worst = max(worst, took)
+    if error:
         failed += 1
+        what = [*what, f"{datetime.now(timezone.utc):%H:%M:%S.%f} after {took:.2f} s: {error}"][-20:]
     if time.monotonic() - said > 1:
-        print(json.dumps({"sent": sent, "failed": failed}), flush=True); said = time.monotonic()
+        print(json.dumps({"sent": sent, "failed": failed, "slow": slow, "worst": round(worst, 2), "what": what}), flush=True); said = time.monotonic()
     time.sleep(0.05)
 """
 
@@ -1359,10 +1491,15 @@ def kube_gate() -> None:
 
 
 def finish(pod: str) -> dict:
-    time.sleep(2)
+    time.sleep(12)  # a request still waiting must be counted too
     last = json.loads(kubectl("logs", pod, "-n", "aegis", "--tail=1", capture=True))
     kubectl("delete", "pod", pod, "-n", "aegis", "--wait=false")
-    print(f"watch: {last['failed']} of {last['sent']} requests got no decision (5xx or no answer)")
+    print(
+        f"watch: {last['failed']} of {last['sent']} requests got no decision (5xx or no answer); "
+        f"{last['slow']} took over 1 s, the slowest {last['worst']} s"
+    )
+    for failure in last["what"]:
+        print("watch:", failure)
     return last
 
 
@@ -1382,10 +1519,10 @@ def load() -> None:
 
 
 def scrape(container: str, port: int) -> dict[str, float]:
-    """A container's Prometheus metrics, read from inside its own network namespace."""
+    """A container's Prometheus metrics, read on its own loopback, so there is no one to verify."""
     text = subprocess.run(
         ["docker", "run", "--rm", "--network", f"container:{container}", GO,
-         "wget", "-qO-", f"http://127.0.0.1:{port}/metrics"],
+         "wget", "-qO-", "--no-check-certificate", f"https://127.0.0.1:{port}/metrics"],
         cwd=ROOT, check=True, capture_output=True, text=True,
     ).stdout  # fmt: skip
     values = {}
@@ -1468,7 +1605,7 @@ def browser() -> None:
     offered = ["-e", "RATE=1000", "-e", "DURATION=120s", "-e", "ONLY=gateway"]
     behind = ["docker", "compose", "run", "--rm", "--no-deps", *offered, "load", "/scripts/gateway.js"]
     print("+", " ".join(behind), "(in the background)", flush=True)
-    load = subprocess.Popen(behind, cwd=ROOT)
+    load = subprocess.Popen(behind, cwd=ROOT, env=child_env())
     try:
         live = run("docker", "compose", "run", "--rm", "-e", "LIVE=1", "e2e", "--grep", "@live", check=False)
     finally:
@@ -1499,6 +1636,10 @@ def check() -> None:
 STEPS = (
     setup,
     env,
+    secret,
+    rotate,
+    compose,
+    vault_check,
     up,
     code,
     down,
@@ -1537,10 +1678,11 @@ STEPS = (
 COMMANDS = {f.__name__.replace("_", "-"): f for f in STEPS}
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2 or sys.argv[1] not in COMMANDS:
+    takes = {"compose", "rotate", "secret"}
+    if len(sys.argv) < 2 or sys.argv[1] not in COMMANDS or (len(sys.argv) > 2) != (sys.argv[1] in takes):
         sys.exit(f"usage: dev.py [{' | '.join(COMMANDS)}]")
     # Stop Git Bash rewriting container paths on Windows.
     os.environ["MSYS_NO_PATHCONV"] = "1"
     if not shutil.which("docker"):
         sys.exit("docker is required")
-    COMMANDS[sys.argv[1]]()
+    COMMANDS[sys.argv[1]](*sys.argv[2:])

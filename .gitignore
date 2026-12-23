@@ -50,3 +50,6 @@ e2e/test-results/
 
 # Kubernetes staging: signing key, SBOMs, scan reports, image digests
 deploy/out/
+
+# What opens the secrets vault (ADR 0025)
+.vault/

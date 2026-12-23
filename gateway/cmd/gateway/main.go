@@ -189,6 +189,7 @@ func run() error {
 		return err
 	}
 	defer rdb.Close()
+	go labtls.KeepWarm(ctx, rdb)
 
 	host, err := os.Hostname()
 	if err != nil {

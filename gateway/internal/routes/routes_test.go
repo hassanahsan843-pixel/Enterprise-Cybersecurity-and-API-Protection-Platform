@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/netip"
 	"testing"
+	"time"
 
 	clusterv3 "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
 	tlsv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
@@ -90,6 +91,9 @@ func TestBackendsAreCappedAndEjected(t *testing.T) {
 	limits := c.GetCircuitBreakers().GetThresholds()
 	if len(limits) != 1 || limits[0].GetMaxConnections().GetValue() == 0 || limits[0].GetMaxPendingRequests().GetValue() == 0 {
 		t.Errorf("no connection cap: %v", limits)
+	}
+	if wait := c.GetConnectTimeout().AsDuration(); wait < 5*time.Second {
+		t.Errorf("a connection is given up after %s, and every waiting request with it", wait)
 	}
 	out := c.GetOutlierDetection()
 	if out.GetConsecutiveGatewayFailure().GetValue() == 0 || out.GetEnforcingConsecutiveGatewayFailure().GetValue() != 100 {

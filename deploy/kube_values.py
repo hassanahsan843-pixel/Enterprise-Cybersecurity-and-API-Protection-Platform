@@ -5,8 +5,8 @@ networks. This turns it into deploy/helm/aegis/values-services.yaml and a copy o
 Envoy's configuration for Kubernetes. Run by `dev.py kube-values`; `dev.py lint`
 fails when the committed files are out of date.
 
-Secrets never appear in the output: every ${NAME} that Compose would fill from
-.env becomes a reference to the key NAME of the Kubernetes Secret.
+Secrets never appear in the output: every ${NAME} that Compose would fill with
+a secret becomes a reference to the key NAME of the Kubernetes Secret.
 """
 
 import json

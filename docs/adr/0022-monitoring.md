@@ -13,7 +13,7 @@ only the console's Health page.
 
 - **Prometheus, Alertmanager and Grafana** in Compose, pinned by digest, read-only,
   without capabilities. Grafana has no anonymous access, no sign-up, no update checks
-  and no plugin downloads; its password is generated into `.env`.
+  and no plugin downloads; its password is generated into the vault.
 - **Networks.** Prometheus joins `metrics` (with the Go services, which already share
   `events`) and `metrics-ml` (with the scoring worker only). A single shared network
   would have let the scoring worker reach the gateways, which ADR 0018 forbids.
